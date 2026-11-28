@@ -1,5 +1,29 @@
 @PACKAGE_INIT@
 
+# Optional compression codecs (CyKive::Lz4 / CyKive::Zstd) were exported only when CyKive was
+# built with CYKIVE_WITH_LZ4 / CYKIVE_WITH_ZSTD. Their libraries must then be found again here.
+set(CYKIVE_WITH_LZ4 @CYKIVE_WITH_LZ4@)
+set(CYKIVE_WITH_ZSTD @CYKIVE_WITH_ZSTD@)
+if(CYKIVE_WITH_LZ4 OR CYKIVE_WITH_ZSTD)
+    include("${CMAKE_CURRENT_LIST_DIR}/CyKiveCodecDeps.cmake")
+endif()
+if(CYKIVE_WITH_LZ4)
+    cykive_find_lz4()
+    if(NOT CyKive_LZ4_FOUND)
+        set(CyKive_FOUND FALSE)
+        set(CyKive_NOT_FOUND_MESSAGE "CyKive was built with CYKIVE_WITH_LZ4=ON but liblz4 was not found (set LZ4_ROOT or CMAKE_PREFIX_PATH)")
+        return()
+    endif()
+endif()
+if(CYKIVE_WITH_ZSTD)
+    cykive_find_zstd()
+    if(NOT CyKive_ZSTD_FOUND)
+        set(CyKive_FOUND FALSE)
+        set(CyKive_NOT_FOUND_MESSAGE "CyKive was built with CYKIVE_WITH_ZSTD=ON but libzstd was not found (set ZSTD_ROOT or CMAKE_PREFIX_PATH)")
+        return()
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/CyKiveTargets.cmake")
 
 check_required_components(CyKive)

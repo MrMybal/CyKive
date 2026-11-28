@@ -63,8 +63,8 @@ concept HasDeltaValueCodec = requires(const T& c, T& m, BitWriter& w, BitReader&
 //   [anyChanged:1]             then, when 1, the struct body:
 //   struct body  := for each non-transient field in declaration order: [changed:1][payload?]
 //   payload      := struct body (nested struct) | scalar bits | sequence/array mask | blob
-//   scalar bits  := bool 1 bit, (u)int8/16 8/16 bits, (u)int32/64 bit-packed varint
-//                   (zigzag for signed), float 32 bits, double 64 bits (or quantized, opt-in)
+//   scalar bits  := bool 1 bit, (u)int8/16 8/16 bits, (u)int32/64 bit-packed zigzag varint of
+//                   (current - baseline), float 32 bits, double 64 bits (or quantized, opt-in)
 //   vector       := [masked:1] masked ? [count:varint][per element changed bit + payload]
 //                                     : aligned length-prefixed CyKive value blob
 //   map / other  := aligned length-prefixed CyKive value blobs (removals + upserts for maps)
@@ -192,6 +192,32 @@ private:
     template <typename U>
     static constexpr bool kBitScalar = std::is_arithmetic_v<U> || std::is_enum_v<U>;
 
+    // 32/64-bit integers are sent as the zigzag varint of (current - baseline): counters,
+    // health or ammo usually move by small steps, so this is 8 bits instead of 16+.
+    template <typename U>
+    static constexpr bool kDeltaInt = std::is_integral_v<U> && !std::is_same_v<U, bool> && (sizeof(U) > 2);
+
+    template <typename U>
+    static void putIntDelta(BitWriter& w, U base, U cur) {
+        const uint64_t diff = static_cast<uint64_t>(cur) - static_cast<uint64_t>(base); // modular
+        putVarBits(w, zigzagEncode(static_cast<int64_t>(diff)));
+    }
+
+    template <typename U>
+    [[nodiscard]] static bool getIntDelta(BitReader& r, U& value) {
+        uint64_t enc = 0;
+        if (!getVarBits(r, enc)) return false;
+        const uint64_t v = static_cast<uint64_t>(value) + static_cast<uint64_t>(zigzagDecode(enc));
+        if constexpr (sizeof(U) == 8) {
+            value = static_cast<U>(v);
+            return true;
+        } else if constexpr (std::is_signed_v<U>) {
+            return checkedNarrowSigned<U>(static_cast<int64_t>(v), value);
+        } else {
+            return checkedNarrowUnsigned<U>(v, value);
+        }
+    }
+
     // ---- equality ------------------------------------------------------------------------
     template <typename T>
     static bool valueEquals(const T& a, const T& b, const DeltaOptions& opts) {
@@ -223,10 +249,8 @@ private:
             return structEquals(a, b, opts);
         } else {
             // Fallback: deterministic binary encoding comparison (handles variants & smart pointers).
-            WriteOptions wo;
-            wo.deterministic = opts.deterministic;
-            wo.typeRegistry = opts.typeRegistry;
-            BinaryWriter wa(wo), wb(wo);
+            BinaryWriter& wa = scratchWriter(0, opts);
+            BinaryWriter& wb = scratchWriter(1, opts);
             if (!wa.writeValue(a) || !wb.writeValue(b)) return false;
             return wa.buffer() == wb.buffer();
         }
@@ -295,7 +319,10 @@ private:
         QuantSpec q;
         if (!opts.quantizeRangedFloats || info == nullptr || !info->range.hasRange) return q;
         const RangeMeta& r = info->range;
-        if (!std::isfinite(r.minValue) || !std::isfinite(r.maxValue) || !(r.maxValue > r.minValue)) return q;
+        if (!std::isfinite(r.minValue) || !std::isfinite(r.maxValue) || !(r.maxValue > r.minValue) ||
+            !std::isfinite(r.maxValue - r.minValue)) {
+            return q; // e.g. .range(lowest(), max()): an "unbounded" editor range is never quantized
+        }
         uint32_t bits = opts.quantizationBits;
         if (r.step > 0.0 && std::isfinite(r.step)) {
             const double steps = std::ceil((r.maxValue - r.minValue) / r.step);
@@ -398,13 +425,27 @@ private:
     }
 
     // ---- aligned CyKive value blobs (strings, maps, variants, pointers, ...) ----------------
-    template <typename T>
-    static Status writeBinaryBlobValue(const T& value, BitWriter& writer, const DeltaOptions& opts) {
+    [[nodiscard]] static WriteOptions blobWriteOptions(const DeltaOptions& opts) {
         WriteOptions wo;
         wo.deterministic = opts.deterministic;
         wo.typeRegistry = opts.typeRegistry;
         wo.maxDepth = opts.limits.maxDepth;
-        BinaryWriter bw(wo);
+        return wo;
+    }
+
+    // Per-thread scratch writers: blob encoding and blob-based equality reuse their buffers
+    // instead of allocating a fresh BinaryWriter for every value.
+    [[nodiscard]] static BinaryWriter& scratchWriter(size_t slot, const DeltaOptions& opts) {
+        thread_local BinaryWriter writers[2];
+        BinaryWriter& w = writers[slot];
+        w.setOptions(blobWriteOptions(opts));
+        w.reset();
+        return w;
+    }
+
+    template <typename T>
+    static Status writeBinaryBlobValue(const T& value, BitWriter& writer, const DeltaOptions& opts) {
+        BinaryWriter& bw = scratchWriter(0, opts);
         Status st = bw.writeValue(value);
         if (!st) return st;
         const auto& bytes = bw.buffer();
@@ -430,7 +471,12 @@ private:
         ro.typeRegistry = opts.typeRegistry;
         BinaryReader br(slice, ro);
         br.setBudget(reader.budget());
-        br.setDepth(depth);
+        // The blob is a self-contained value: decode it from depth 0, exactly as the writer
+        // encoded it (the delta nesting is bounded separately by maxDepth).
+        (void)depth;
+        br.setDepth(0);
+        // Views would point into the delta packet, which the caller usually frees right away.
+        br.setAllowViews(false);
         st = br.readValue(wireTypeOf<T>(), out);
         reader.budget() = br.budget();
         if (!st) return st;
@@ -469,7 +515,11 @@ private:
                 return false;
             }
             w.writeBit(true);
-            putScalar(w, cur, info, opts);
+            if constexpr (kDeltaInt<U>) {
+                putIntDelta(w, base, cur);
+            } else {
+                putScalar(w, cur, info, opts);
+            }
             return true;
         } else if constexpr (HasTypeSchema<U>) {
             // Speculative: write the nested body and roll back if nothing changed. Avoids a
@@ -630,7 +680,13 @@ private:
         if constexpr (HasDeltaValueCodec<U>) {
             err = DeltaValueCodec<U>::read(target, r);
         } else if constexpr (kBitScalar<U>) {
-            if (!getScalar(r, target, info, opts)) {
+            bool ok = false;
+            if constexpr (kDeltaInt<U>) {
+                ok = getIntDelta(r, target);
+            } else {
+                ok = getScalar(r, target, info, opts);
+            }
+            if (!ok) {
                 err = Status::error(ErrorCode::InvalidFormat, "Truncated or out-of-range scalar in delta");
             }
         } else if constexpr (HasTypeSchema<U>) {

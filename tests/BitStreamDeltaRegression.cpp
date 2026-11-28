@@ -4,7 +4,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -360,6 +362,58 @@ void testCompactNetcodeDeltas(test::TestContext& ctx) {
     CYKIVE_CHECK_EQ(ctx, bw.buffer()[0], uint8_t(0x07));
 }
 
+// ---- Review regressions -----------------------------------------------------------------
+struct ViewEntity {
+    std::string_view label;
+    int32_t hp = 0;
+};
+struct WideRange {
+    double x = 0.0;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<ViewEntity> {
+    static constexpr std::string_view kTypeName = "delta.ViewEntity";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("label", &ViewEntity::label);
+        s.template field<2>("hp", &ViewEntity::hp);
+    }
+};
+template <>
+struct TypeSchema<WideRange> {
+    static constexpr std::string_view kTypeName = "delta.WideRange";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("x", &WideRange::x)
+            .range(std::numeric_limits<double>::lowest(), (std::numeric_limits<double>::max)());
+    }
+};
+} // namespace cykive
+
+namespace {
+
+void testDeltaReviewRegressions(test::TestContext& ctx) {
+    // A delta never produces a zero-copy view into the (short-lived) packet.
+    ViewEntity a{"alpha", 1};
+    ViewEntity b{"bravo", 2};
+    auto d = DeltaCodec::encodeDelta(a, b);
+    CYKIVE_CHECK(ctx, d.isOk());
+    ViewEntity t = a;
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(t, d.value()).code, ErrorCode::InvalidArgument);
+
+    // An "unbounded" editor range is not quantized (it used to decode as NaN).
+    DeltaOptions q;
+    q.quantizeRangedFloats = true;
+    WideRange w0;
+    WideRange w1{123.456};
+    WideRange out = w0;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(out, DeltaCodec::encodeDelta(w0, w1, q).value(), q).isOk());
+    CYKIVE_CHECK_EQ(ctx, out.x, w1.x);
+}
+
 } // namespace
 
 int main() {
@@ -368,5 +422,6 @@ int main() {
     testSmallestThreeQuaternions(ctx);
     testChainedDeltasAndPrefabOverrides(ctx);
     testCompactNetcodeDeltas(ctx);
+    testDeltaReviewRegressions(ctx);
     return ctx.summary("BitStreamDeltaRegression");
 }

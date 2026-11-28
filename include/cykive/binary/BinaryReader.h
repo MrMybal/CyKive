@@ -32,6 +32,15 @@
 
 namespace cykive {
 
+// std::span<const uint8_t> / std::span<const int8_t> members (written as U8/I8 BulkPodArray) are
+// read zero-copy: they point into the source buffer.
+template <typename T>
+inline constexpr bool kIsByteView = false;
+template <>
+inline constexpr bool kIsByteView<std::span<const uint8_t>> = true;
+template <>
+inline constexpr bool kIsByteView<std::span<const int8_t>> = true;
+
 class BinaryReader {
 public:
     BinaryReader(std::span<const uint8_t> data, ReadOptions options = {})
@@ -52,6 +61,9 @@ public:
     [[nodiscard]] AllocationBudget& budget() noexcept { return B(); }
     void setBudget(const AllocationBudget& budget) noexcept { B() = budget; }
     void setDepth(uint32_t depth) noexcept { depth_ = depth; }
+    // Zero-copy string_view / span fields are only valid while the source buffer lives. Disable
+    // them (they then fail with InvalidArgument) when decoding from a temporary buffer.
+    void setAllowViews(bool allow) noexcept { viewsAllowed_ = allow; }
     [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
 
     class DepthScope {
@@ -79,6 +91,7 @@ public:
         auto* self = const_cast<BinaryReader*>(this);
         sub.sharedPath_ = &self->P();
         sub.sharedBudget_ = &self->B();
+        sub.viewsAllowed_ = viewsAllowed_;
         return sub;
     }
 
@@ -234,6 +247,61 @@ public:
             return st;
         } else if constexpr (std::is_same_v<U, float> || std::is_same_v<U, double>) {
             return readFloatCompatible<U>(wireType, out);
+        } else if constexpr (std::is_same_v<U, std::string_view>) {
+            // Zero-copy: the view points into the source buffer, which must outlive `out`.
+            if (wireType != WireType::Bytes) {
+                return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for string_view", P());
+            }
+            if (!viewsAllowed_) {
+                return Status::error(
+                    ErrorCode::InvalidArgument,
+                    "Zero-copy string_view fields require an uncompressed document",
+                    P());
+            }
+            uint64_t len = 0;
+            Status st = readVarUIntValue(len);
+            if (!st) return st;
+            if (len > options_.limits.maxStringBytes) {
+                return Status::error(ErrorCode::LimitExceeded, "String length exceeds maxStringBytes", P());
+            }
+            std::span<const uint8_t> slice;
+            st = readSlice(len, slice);
+            if (!st) return st;
+            out = std::string_view(reinterpret_cast<const char*>(slice.data()), slice.size());
+            return Status::ok();
+        } else if constexpr (kIsByteView<U>) {
+            // Zero-copy byte span (U8/I8 BulkPodArray or Bytes); the source buffer must outlive `out`.
+            if (!viewsAllowed_) {
+                return Status::error(
+                    ErrorCode::InvalidArgument,
+                    "Zero-copy span fields require an uncompressed document",
+                    P());
+            }
+            uint64_t count = 0;
+            if (wireType == WireType::BulkPodArray) {
+                uint8_t rawKind = 0;
+                Status st = readU8(rawKind);
+                if (!st) return st;
+                if (rawKind != static_cast<uint8_t>(BulkPodKind::U8) && rawKind != static_cast<uint8_t>(BulkPodKind::I8)) {
+                    return Status::error(ErrorCode::TypeMismatch, "Zero-copy byte span needs a U8/I8 BulkPodArray", P());
+                }
+                st = readVarUIntValue(count);
+                if (!st) return st;
+            } else if (wireType == WireType::Bytes) {
+                Status st = readVarUIntValue(count);
+                if (!st) return st;
+            } else {
+                return Status::error(ErrorCode::TypeMismatch, "Expected BulkPodArray or Bytes for byte span", P());
+            }
+            if (count > options_.limits.maxSequenceElements) {
+                return Status::error(ErrorCode::LimitExceeded, "Byte span exceeds maxSequenceElements", P());
+            }
+            std::span<const uint8_t> slice;
+            Status st = readSlice(count, slice);
+            if (!st) return st;
+            using Elem = typename U::element_type;
+            out = U(reinterpret_cast<Elem*>(slice.data()), slice.size());
+            return Status::ok();
         } else if constexpr (std::is_same_v<U, std::string>) {
             if (wireType != WireType::Bytes) {
                 return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for string", P());
@@ -397,43 +465,15 @@ public:
             return Status::error(ErrorCode::UnexpectedEof, "Declared struct fieldCount exceeds buffer size", P());
         }
 
-        // Index incoming fields by FieldId without copying payload bytes. Small structs (the
-        // common case) are indexed on the stack; larger ones fall back to a heap vector.
+        // Fields are decoded in place while they arrive in schema order (the common case: one
+        // pass, no skip). On the first mismatch the remaining fields are indexed by FieldId
+        // (skip only, no payload copy) and matched from that index. Small structs keep the index
+        // on the stack; larger ones fall back to a heap vector.
+        if (fieldCount > IncomingFields::kInline) {
+            Status budgetSt = B().tryReserve(fieldCount * sizeof(IncomingField), P());
+            if (!budgetSt) return budgetSt;
+        }
         IncomingFields incoming(static_cast<size_t>(fieldCount));
-        bool strictlyAscending = true;
-        for (size_t i = 0; i < incoming.count; ++i) {
-            if (body.remaining() < 3) {
-                return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading struct field header", P());
-            }
-            const uint16_t fid = loadLe16(body.data_ + body.pos_);
-            const uint8_t rawWt = body.data_[body.pos_ + 2];
-            body.pos_ += 3;
-            if (fid == kInvalidFieldId) {
-                return Status::error(ErrorCode::InvalidFormat, "FieldId 0 is reserved", P());
-            }
-            if (!isValidWireType(rawWt)) {
-                return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in struct field", P());
-            }
-            const WireType wt = static_cast<WireType>(rawWt);
-            const size_t payloadStart = body.pos_;
-            if (!body.skipFast(wt)) return body.takePendingError();
-            if (i > 0 && fid <= incoming.data[i - 1].id) {
-                strictlyAscending = false;
-            }
-            IncomingField& f = incoming.data[i];
-            f.id = fid;
-            f.wireType = wt;
-            f.consumed = false;
-            f.offset = payloadStart;
-            f.size = body.pos_ - payloadStart;
-        }
-        if (body.remaining() != 0) {
-            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in Struct body", P());
-        }
-        if (!strictlyAscending && hasDuplicateFieldIds(incoming)) {
-            return Status::error(ErrorCode::InvalidFormat, "Duplicate FieldId in struct", P());
-        }
-
         UnknownFieldsBag* unknownBag = nullptr;
         Status visitError = Status::ok();
 
@@ -441,6 +481,15 @@ public:
         describeType<T>(visitor);
         if (!visitError) {
             return visitError;
+        }
+        if (!body.indexRemainingFields(incoming)) {
+            return body.takePendingError();
+        }
+        if (body.remaining() != 0) {
+            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in Struct body", P());
+        }
+        if (!incoming.ascending && hasDuplicateFieldIds(incoming)) {
+            return Status::error(ErrorCode::InvalidFormat, "Duplicate FieldId in struct", P());
         }
 
         if (unknownBag != nullptr) {
@@ -529,6 +578,7 @@ public:
         }
 
         BinaryReader reader(bodySpan, opts);
+        reader.viewsAllowed_ = decompressedStorage.empty();
         if (hasFlag(header.flags, HeaderFlags::EmbeddedSchema)) {
             uint64_t schemaBytes = 0;
             st = reader.readVarUIntValue(schemaBytes);
@@ -602,6 +652,9 @@ private:
         std::vector<IncomingField> heap;
         IncomingField* data = nullptr;
         size_t count = 0;
+        size_t indexed = 0;      // fields [0, indexed) have been parsed from the stream
+        bool streaming = true;   // still decoding in stream order
+        bool ascending = true;   // stream ids strictly ascending so far
 
         explicit IncomingFields(size_t n) : count(n) {
             if (n <= kInline) {
@@ -614,6 +667,61 @@ private:
         IncomingFields(const IncomingFields&) = delete;
         IncomingFields& operator=(const IncomingFields&) = delete;
     };
+
+    // Parses the next field header (le16 id + wire type) into incoming.data[incoming.indexed].
+    bool parseFieldHeader(IncomingFields& incoming) {
+        if (remaining() < 3) {
+            return failFast(ErrorCode::UnexpectedEof, "Unexpected EOF reading struct field header");
+        }
+        const uint16_t fid = loadLe16(data_ + pos_);
+        const uint8_t rawWt = data_[pos_ + 2];
+        if (fid == kInvalidFieldId) {
+            return failFast(ErrorCode::InvalidFormat, "FieldId 0 is reserved");
+        }
+        if (!isValidWireType(rawWt)) {
+            return failFast(ErrorCode::InvalidFormat, "Invalid WireType in struct field");
+        }
+        pos_ += 3;
+        const size_t i = incoming.indexed;
+        if (i > 0 && fid <= incoming.data[i - 1].id) {
+            incoming.ascending = false;
+        }
+        IncomingField& f = incoming.data[i];
+        f.id = fid;
+        f.wireType = static_cast<WireType>(rawWt);
+        f.consumed = false;
+        f.offset = pos_;
+        f.size = 0;
+        return true;
+    }
+
+    // Indexes every field not yet parsed (skip only) and leaves streaming mode.
+    bool indexRemainingFields(IncomingFields& incoming) {
+        incoming.streaming = false;
+        while (incoming.indexed < incoming.count) {
+            if (!parseFieldHeader(incoming)) return false;
+            IncomingField& f = incoming.data[incoming.indexed];
+            if (!skipFast(f.wireType)) return false;
+            f.size = pos_ - f.offset;
+            ++incoming.indexed;
+        }
+        return true;
+    }
+
+    // Decodes `dst` from the current position (no upper bound other than the struct body).
+    template <typename MemberT>
+    bool readFieldInPlace(WireType wt, MemberT& dst) {
+        if constexpr (kIsFastScalar<MemberT>) {
+            return readScalarFast(wt, dst);
+        } else {
+            Status st = readValue(wt, dst);
+            if (!st) {
+                pendingError_ = std::move(st);
+                return false;
+            }
+            return true;
+        }
+    }
 
     [[nodiscard]] static bool hasDuplicateFieldIds(const IncomingFields& incoming) {
         if (incoming.count <= 32) {
@@ -693,6 +801,32 @@ private:
                     }
                 }
                 return;
+            }
+            if (incoming.streaming) {
+                if (incoming.indexed < incoming.count && body.remaining() >= 3 &&
+                    loadLe16(body.data_ + body.pos_) == info.id) {
+                    if (!body.parseFieldHeader(incoming)) {
+                        visitError = body.takePendingError();
+                        return;
+                    }
+                    IncomingField& f = incoming.data[incoming.indexed];
+                    f.consumed = true;
+                    if (!body.readFieldInPlace(f.wireType, out.*ptr)) {
+                        Status rst = body.takePendingError();
+                        prependStatusPathField(rst, info.name);
+                        visitError = std::move(rst);
+                        return;
+                    }
+                    f.size = body.pos_ - f.offset;
+                    ++incoming.indexed;
+                    cursor = incoming.indexed;
+                    return;
+                }
+                // Out of order, absent (older stream) or unknown field ahead: index the rest.
+                if (!body.indexRemainingFields(incoming)) {
+                    visitError = body.takePendingError();
+                    return;
+                }
             }
             IncomingField* match = nullptr;
             // Fields are normally stored in ascending id order and declared in the same order,
@@ -1699,6 +1833,7 @@ private:
     FieldPath* sharedPath_ = nullptr;
     AllocationBudget* sharedBudget_ = nullptr;
     Status pendingError_;
+    bool viewsAllowed_ = true; // false while decoding a temporary decompressed buffer
     uint32_t depth_ = 0;
 };
 

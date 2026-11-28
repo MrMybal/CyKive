@@ -1,10 +1,53 @@
 #include "cykive/json/JsonReader.h"
 
 #include <charconv>
+#include <cerrno>
+#include <clocale>
+#include <cstdlib>
+#include <string>
+#if defined(_LIBCPP_VERSION) && !defined(__cpp_lib_to_chars)
+#include <locale.h>
+#include <stdlib.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+#endif
 #include <cmath>
 #include <cstdlib>
 
 namespace cykive {
+
+namespace {
+
+// Locale-independent, round-trip-exact double parsing of an already validated JSON number.
+// std::from_chars(double) is missing from libc++ before LLVM 20 (Android NDK, Apple clang), so
+// those standard libraries fall back to strtod_l with the "C" locale (Android API 26+).
+[[nodiscard]] bool parseJsonDouble(std::string_view token, double& out) {
+#if defined(__cpp_lib_to_chars) || !defined(_LIBCPP_VERSION)
+    auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), out);
+    return ec == std::errc{} && ptr == token.data() + token.size();
+#else
+    static const locale_t cLocale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
+    if (cLocale == static_cast<locale_t>(0)) {
+        return false;
+    }
+    const std::string copy(token); // strtod_l needs a NUL-terminated string
+    char* end = nullptr;
+    errno = 0;
+    out = strtod_l(copy.c_str(), &end, cLocale);
+    if (end != copy.c_str() + copy.size()) {
+        return false;
+    }
+    // Match std::from_chars: a non-zero literal that underflows to zero is out of range
+    // (representable subnormals are accepted; overflow is rejected by the caller).
+    if (errno == ERANGE && out == 0.0) {
+        return false;
+    }
+    return true;
+#endif
+}
+
+} // namespace
 
 namespace {
 
@@ -263,8 +306,7 @@ private:
             }
         }
         double dv = 0.0;
-        auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), dv);
-        if (ec != std::errc{} || ptr != token.data() + token.size() || !std::isfinite(dv)) {
+        if (!parseJsonDouble(token, dv) || !std::isfinite(dv)) {
             return Status::error(ErrorCode::JsonParseError, "Out-of-range JSON number");
         }
         JsonValue result(dv);

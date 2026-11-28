@@ -10,7 +10,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -666,6 +668,60 @@ void testStrictReaderHardening(test::TestContext& ctx) {
     }
 }
 
+// ---- Zero-copy views ---------------------------------------------------------------------
+struct ViewDoc {
+    std::string_view name;
+    std::span<const uint8_t> pixels;
+    int32_t frame = 0;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<ViewDoc> {
+    static constexpr std::string_view kTypeName = "test.ViewDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("name", &ViewDoc::name);
+        s.template field<2>("pixels", &ViewDoc::pixels);
+        s.template field<3>("frame", &ViewDoc::frame);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+void testZeroCopyViews(test::TestContext& ctx) {
+    const std::string name = "atlas_main";
+    const std::vector<uint8_t> pixels(300, 0xAB);
+    ViewDoc doc{name, pixels, 42};
+    auto bytes = BinaryWriter::writeDocument(doc);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    const std::vector<uint8_t>& buf = bytes.value();
+    ViewDoc out;
+    CYKIVE_CHECK(ctx, BinaryReader::readDocument(buf, out).isOk());
+    CYKIVE_CHECK(ctx, out.name == name);
+    CYKIVE_CHECK_EQ(ctx, out.pixels.size(), pixels.size());
+    CYKIVE_CHECK(ctx, std::equal(out.pixels.begin(), out.pixels.end(), pixels.begin()));
+    CYKIVE_CHECK_EQ(ctx, out.frame, 42);
+    // Views point into the document buffer itself (no copy).
+    const auto* lo = buf.data();
+    const auto* hi = buf.data() + buf.size();
+    CYKIVE_CHECK(ctx, reinterpret_cast<const uint8_t*>(out.name.data()) >= lo &&
+                          reinterpret_cast<const uint8_t*>(out.name.data()) < hi);
+    CYKIVE_CHECK(ctx, out.pixels.data() >= lo && out.pixels.data() < hi);
+
+    // A compressed document is decoded into a temporary buffer: views are refused.
+    RleCompressionCodec rle;
+    WriteOptions comp;
+    comp.compression = &rle;
+    ReadOptions ro;
+    ro.compression = &rle;
+    ViewDoc fromCompressed;
+    CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(BinaryWriter::writeDocument(doc, comp).value(), fromCompressed, ro).code,
+                    ErrorCode::InvalidArgument);
+}
+
 } // namespace
 
 int main() {
@@ -676,5 +732,6 @@ int main() {
     testZeroAllocArenaAndCompression(ctx);
     testGoldenWireFormat(ctx);
     testStrictReaderHardening(ctx);
+    testZeroCopyViews(ctx);
     return ctx.summary("BinaryRegression");
 }

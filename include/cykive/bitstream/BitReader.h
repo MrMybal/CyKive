@@ -33,7 +33,7 @@ public:
         if (bitPos_ >= totalBits_) {
             return false;
         }
-        out = ((data_[bitPos_ >> 3U] >> static_cast<unsigned int>(bitPos_ & 7U)) & 1U) != 0;
+        out = ((static_cast<unsigned int>(data_[bitPos_ >> 3U]) >> static_cast<unsigned int>(bitPos_ & 7U)) & 1U) != 0;
         ++bitPos_;
         return true;
     }

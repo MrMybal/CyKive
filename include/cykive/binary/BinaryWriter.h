@@ -53,27 +53,42 @@ public:
         return options_;
     }
 
+    // Changes the options of a writer that is being reused (keeps its buffers).
+    void setOptions(const WriteOptions& options) noexcept {
+        options_ = options;
+    }
+
     [[nodiscard]] const Status& status() const noexcept {
         return status_;
     }
 
-    [[nodiscard]] const std::vector<uint8_t>& buffer() const noexcept {
+    [[nodiscard]] const std::vector<uint8_t>& buffer() const {
+        buf_.resize(len_);
         return buf_;
     }
 
-    [[nodiscard]] std::vector<uint8_t> takeBuffer() noexcept {
+    [[nodiscard]] std::vector<uint8_t> takeBuffer() {
+        buf_.resize(len_);
+        len_ = 0;
         return std::move(buf_);
     }
 
+    // Number of bytes written so far.
+    [[nodiscard]] size_t size() const noexcept {
+        return len_;
+    }
+
     void reset() {
-        buf_.clear();
+        len_ = 0;
         status_ = Status::ok();
         fieldStack_.clear();
         depth_ = 0;
     }
 
     void reserve(size_t bytes) {
-        buf_.reserve(bytes);
+        if (buf_.size() < bytes) {
+            buf_.resize(bytes);
+        }
     }
 
     void writeRawBytes(const void* data, size_t size) {
@@ -82,16 +97,16 @@ public:
         }
         if (size >= kBulkThreshold) {
             // Leave headroom so closing the enclosing blocks does not force another full copy.
-            const size_t needed = buf_.size() + size;
-            if (buf_.capacity() < needed) {
-                buf_.reserve(needed + needed / 8 + 64);
+            const size_t needed = len_ + size;
+            if (buf_.size() < needed) {
+                buf_.resize(needed + needed / 8 + 64);
             }
         }
         std::memcpy(appendUninit(size), data, size);
     }
 
     void writeU8(uint8_t v) {
-        buf_.push_back(v);
+        putByte(v);
     }
 
     void writeLe16(uint16_t v) {
@@ -108,7 +123,7 @@ public:
 
     void writeVarUIntValue(uint64_t v) {
         if (v < 0x80ULL) {
-            buf_.push_back(static_cast<uint8_t>(v));
+            putByte(static_cast<uint8_t>(v));
             return;
         }
         uint8_t tmp[10];
@@ -153,9 +168,11 @@ public:
         std::span<const uint8_t> prebuiltSchemaTable = {}) {
         reset();
         buf_.swap(out);
-        buf_.clear();
-        if (buf_.capacity() < 256) {
-            buf_.reserve(256);
+        if (buf_.size() < buf_.capacity()) {
+            buf_.resize(buf_.capacity()); // use the whole recycled allocation as scratch space
+        }
+        if (buf_.size() < 256) {
+            buf_.resize(256);
         }
         if (fieldStack_.capacity() < 32) {
             fieldStack_.reserve(32);
@@ -164,7 +181,8 @@ public:
         const bool compress = options_.compression != nullptr;
         // Uncompressed documents are encoded in place right after the header slot.
         const size_t bodyStart = compress ? 0 : kFileHeaderSize;
-        buf_.resize(bodyStart);
+        len_ = 0;
+        (void)appendUninit(bodyStart);
 
         if (options_.embedSchema) {
             std::vector<uint8_t> autoSchemaBytes;
@@ -179,8 +197,9 @@ public:
         }
         putStruct(root);
         if (!status_.isOk()) {
+            len_ = 0;
+            buf_.clear();
             buf_.swap(out);
-            out.clear();
             return status_;
         }
 
@@ -197,22 +216,23 @@ public:
 
         if (compress) {
             std::vector<uint8_t> compressed;
-            Status cst = options_.compression->compress(buf_, compressed);
+            Status cst = options_.compression->compress(std::span<const uint8_t>(buf_.data(), len_), compressed);
             if (!cst) {
+                len_ = 0;
+                buf_.clear();
                 buf_.swap(out);
-                out.clear();
                 return cst;
             }
             flags |= HeaderFlags::CompressedBlocks;
-            const uint64_t rawSize = static_cast<uint64_t>(buf_.size());
-            buf_.clear();
-            buf_.resize(kFileHeaderSize);
+            const uint64_t rawSize = static_cast<uint64_t>(len_);
+            len_ = 0;
+            (void)appendUninit(kFileHeaderSize);
             writeLe32(options_.compression->codecId());
             writeVarUIntValue(rawSize);
             writeRawBytes(compressed.data(), compressed.size());
         }
 
-        const size_t payloadSize = buf_.size() - kFileHeaderSize;
+        const size_t payloadSize = len_ - kFileHeaderSize;
         FileHeader header;
         header.flags = flags;
         header.rootSchemaVersion = TypeSchema<T>::kVersion;
@@ -221,6 +241,8 @@ public:
         header.checksumXxh64 =
             options_.computeChecksum ? xxh64(buf_.data() + kFileHeaderSize, payloadSize, 0ULL) : 0ULL;
         encodeFileHeader(header, buf_.data());
+        buf_.resize(len_);
+        len_ = 0;
         buf_.swap(out);
         return Status::ok();
     }
@@ -252,11 +274,30 @@ public:
 private:
     static constexpr size_t kBulkThreshold = 4096;
 
-    // Grows the buffer by `n` bytes and returns a pointer to the new tail.
+    // buf_ is used as raw storage: its size() is the physical capacity in use and len_ the
+    // logical length, so appending never value-initializes byte by byte. buffer()/takeBuffer()
+    // trim buf_ to len_.
+    void ensureCapacity(size_t needed) {
+        if (buf_.size() < needed) {
+            size_t grown = buf_.size() * 2;
+            if (grown < 256) grown = 256;
+            buf_.resize(grown > needed ? grown : needed);
+        }
+    }
+
+    // Grows the logical length by `n` bytes and returns a pointer to the new tail.
     uint8_t* appendUninit(size_t n) {
-        const size_t old = buf_.size();
-        buf_.resize(old + n);
-        return buf_.data() + old;
+        ensureCapacity(len_ + n);
+        uint8_t* p = buf_.data() + len_;
+        len_ += n;
+        return p;
+    }
+
+    void putByte(uint8_t v) {
+        if (len_ == buf_.size()) {
+            ensureCapacity(len_ + 1);
+        }
+        buf_[len_++] = v;
     }
 
     struct FieldRecord {
@@ -281,13 +322,13 @@ private:
     // ---- length-prefixed blocks --------------------------------------------------------------
     // Reserves a 1-byte length slot and returns the body start offset.
     size_t beginBlock() {
-        buf_.push_back(0);
-        return buf_.size();
+        putByte(0);
+        return len_;
     }
 
     // Patches the varuint byte length of the block opened at `bodyStart`.
     void endBlock(size_t bodyStart) {
-        patchVarUInt(bodyStart - 1, static_cast<uint64_t>(buf_.size() - bodyStart));
+        patchVarUInt(bodyStart - 1, static_cast<uint64_t>(len_ - bodyStart));
     }
 
     // Overwrites the 1-byte placeholder at `slot` with varuint(value), widening it if needed.
@@ -299,7 +340,12 @@ private:
         uint8_t tmp[10];
         const size_t n = encodeVarUInt(tmp, value);
         buf_[slot] = tmp[0];
-        buf_.insert(buf_.begin() + static_cast<std::ptrdiff_t>(slot + 1), tmp + 1, tmp + n);
+        const size_t extra = n - 1;
+        ensureCapacity(len_ + extra);
+        uint8_t* base = buf_.data();
+        std::memmove(base + slot + 1 + extra, base + slot + 1, len_ - (slot + 1));
+        std::memcpy(base + slot + 1, tmp + 1, extra);
+        len_ += extra;
     }
 
     struct DepthGuard {
@@ -323,7 +369,7 @@ private:
         using U = std::remove_cvref_t<T>;
 
         if constexpr (std::is_same_v<U, bool>) {
-            buf_.push_back(value ? uint8_t{1} : uint8_t{0});
+            putByte(value ? uint8_t{1} : uint8_t{0});
         } else if constexpr (std::is_same_v<U, uint8_t> || std::is_same_v<U, uint16_t> ||
                              std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t>) {
             writeVarUIntValue(static_cast<uint64_t>(value));
@@ -341,7 +387,7 @@ private:
             writeLe32(floatToLeBits(value, options_.deterministic));
         } else if constexpr (std::is_same_v<U, double>) {
             writeLe64(doubleToLeBits(value, options_.deterministic));
-        } else if constexpr (std::is_same_v<U, std::string>) {
+        } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
             writeVarUIntValue(static_cast<uint64_t>(value.size()));
             writeRawBytes(value.data(), value.size());
         } else if constexpr (kIsByteVector<U>) {
@@ -358,16 +404,16 @@ private:
             putMap(value);
         } else if constexpr (kIsStdOptional<U>) {
             if (!value.has_value()) {
-                buf_.push_back(0);
+                putByte(0);
                 return;
             }
             DepthGuard guard(*this);
             if (!guard.ok) {
                 return;
             }
-            buf_.push_back(1);
+            putByte(1);
             using Inner = typename U::value_type;
-            buf_.push_back(static_cast<uint8_t>(wireTypeOf<Inner>()));
+            putByte(static_cast<uint8_t>(wireTypeOf<Inner>()));
             put(*value);
         } else if constexpr (kIsStdVariant<U>) {
             putVariant(value);
@@ -396,7 +442,7 @@ private:
             if (!w.status_.isOk() || hasFlag(info.flags, FieldFlags::Transient)) {
                 return;
             }
-            const size_t start = w.buf_.size();
+            const size_t start = w.len_;
             uint8_t* hdr = w.appendUninit(3);
             storeLe16(hdr, info.id);
             hdr[2] = static_cast<uint8_t>(wireTypeOf<MemberT>());
@@ -405,7 +451,7 @@ private:
                 w.prependPathField(info.name);
                 return;
             }
-            w.fieldStack_.push_back(FieldRecord{info.id, start, w.buf_.size()});
+            w.fieldStack_.push_back(FieldRecord{info.id, start, w.len_});
         }
 
         template <typename Owner, typename BagT>
@@ -422,9 +468,9 @@ private:
         }
         const size_t bodyStart = beginBlock();
         writeVarUIntValue(static_cast<uint64_t>(TypeSchema<T>::kVersion));
-        const size_t countSlot = buf_.size();
-        buf_.push_back(0);
-        const size_t fieldsStart = buf_.size();
+        const size_t countSlot = len_;
+        putByte(0);
+        const size_t fieldsStart = len_;
         const size_t recBase = fieldStack_.size();
 
         StructWriteVisitor<T> visitor(*this, obj);
@@ -447,12 +493,12 @@ private:
                 if (duplicate) {
                     continue;
                 }
-                const size_t start = buf_.size();
+                const size_t start = len_;
                 uint8_t* hdr = appendUninit(3);
                 storeLe16(hdr, uf.id);
                 hdr[2] = static_cast<uint8_t>(uf.wireType);
                 writeRawBytes(uf.rawPayload.data(), uf.rawPayload.size());
-                fieldStack_.push_back(FieldRecord{uf.id, start, buf_.size()});
+                fieldStack_.push_back(FieldRecord{uf.id, start, len_});
             }
         }
 
@@ -479,7 +525,8 @@ private:
         if (sorted) {
             return;
         }
-        scratch_.assign(buf_.begin() + static_cast<std::ptrdiff_t>(fieldsStart), buf_.end());
+        scratch_.assign(buf_.begin() + static_cast<std::ptrdiff_t>(fieldsStart),
+                        buf_.begin() + static_cast<std::ptrdiff_t>(len_));
         const auto first = fieldStack_.begin() + static_cast<std::ptrdiff_t>(recBase);
         const auto last = fieldStack_.begin() + static_cast<std::ptrdiff_t>(recEnd);
         std::stable_sort(first, last, [](const FieldRecord& a, const FieldRecord& b) { return a.id < b.id; });
@@ -494,7 +541,7 @@ private:
     template <typename Elem>
     void putBulkPodArray(const Elem* data, size_t count) {
         constexpr BulkPodKind kind = BulkPodTraits<Elem>::kKind;
-        buf_.push_back(static_cast<uint8_t>(kind));
+        putByte(static_cast<uint8_t>(kind));
         writeVarUIntValue(static_cast<uint64_t>(count));
         if (count == 0) {
             return;
@@ -504,7 +551,7 @@ private:
         if constexpr (kIsLittleEndian && !std::is_floating_point_v<Elem>) {
             writeRawBytes(data, totalBytes);
         } else if constexpr (kIsLittleEndian && std::is_floating_point_v<Elem>) {
-            const size_t oldSize = buf_.size();
+            const size_t oldSize = len_;
             writeRawBytes(data, totalBytes);
             if (options_.deterministic) {
                 // Canonicalize NaN payloads in place (single pass over the copied bytes).
@@ -521,9 +568,7 @@ private:
             }
         } else {
             // Big-endian portable fallback.
-            const size_t oldSize = buf_.size();
-            buf_.resize(oldSize + totalBytes);
-            uint8_t* dst = buf_.data() + oldSize;
+            uint8_t* dst = appendUninit(totalBytes);
             for (size_t i = 0; i < count; ++i) {
                 if constexpr (sizeof(Elem) == 1) {
                     dst[i] = static_cast<uint8_t>(data[i]);
@@ -551,7 +596,7 @@ private:
         }
         const size_t bodyStart = beginBlock();
         writeVarUIntValue(static_cast<uint64_t>(seq.size()));
-        buf_.push_back(static_cast<uint8_t>(wireTypeOf<Elem>()));
+        putByte(static_cast<uint8_t>(wireTypeOf<Elem>()));
         for (size_t i = 0; i < seq.size(); ++i) {
             put(seq[i]);
             if (!status_.isOk()) {
@@ -583,8 +628,8 @@ private:
         }
         const size_t bodyStart = beginBlock();
         writeVarUIntValue(static_cast<uint64_t>(map.size()));
-        buf_.push_back(static_cast<uint8_t>(wireTypeOf<KeyT>()));
-        buf_.push_back(static_cast<uint8_t>(wireTypeOf<ValT>()));
+        putByte(static_cast<uint8_t>(wireTypeOf<KeyT>()));
+        putByte(static_cast<uint8_t>(wireTypeOf<ValT>()));
         size_t index = 0;
         if constexpr (kIsStdUnorderedMap<MapT>) {
             for (const auto* kv : sortedMapEntries(map)) {
@@ -624,7 +669,7 @@ private:
                             "Variant alternative has no stable TypeId (specialize TypeSchema<T> or EnumSchema<E>)"));
                     } else {
                         writeLe64(altId);
-                        buf_.push_back(static_cast<uint8_t>(wireTypeOf<AltT>()));
+                        putByte(static_cast<uint8_t>(wireTypeOf<AltT>()));
                         put(alt);
                     }
                 }
@@ -663,7 +708,7 @@ private:
                 return;
             }
             writeLe64(binding->derivedTypeId);
-            buf_.push_back(static_cast<uint8_t>(WireType::Struct));
+            putByte(static_cast<uint8_t>(WireType::Struct));
             Status st = binding->binaryWrite(*this, ptr.get());
             if (!st) {
                 setError(std::move(st));
@@ -675,7 +720,7 @@ private:
             } else {
                 writeLe64(kAnonymousPointeeTypeId);
             }
-            buf_.push_back(static_cast<uint8_t>(wireTypeOf<Elem>()));
+            putByte(static_cast<uint8_t>(wireTypeOf<Elem>()));
             put(*ptr);
         }
         if (status_.isOk()) {
@@ -684,7 +729,8 @@ private:
     }
 
     WriteOptions options_;
-    std::vector<uint8_t> buf_;
+    mutable std::vector<uint8_t> buf_;
+    size_t len_ = 0;
     Status status_ = Status::ok();
     std::vector<FieldRecord> fieldStack_;
     std::vector<uint8_t> scratch_;

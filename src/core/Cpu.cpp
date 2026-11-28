@@ -12,8 +12,8 @@ CpuFeatures detectCpuFeatures() noexcept {
     static const CpuFeatures cached = []() noexcept {
         CpuFeatures f{};
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
-        int regs[4] = {0, 0, 0, 0};
 #if defined(_MSC_VER)
+        int regs[4] = {0, 0, 0, 0};
         __cpuid(regs, 0);
         const int maxLeaf = regs[0];
         if (maxLeaf >= 1) {

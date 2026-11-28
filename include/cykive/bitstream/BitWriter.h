@@ -56,12 +56,13 @@ public:
         if (bytes_.size() < needBytes) {
             bytes_.resize(needBytes, 0);
         }
-        uint8_t* p = bytes_.data() + (bitPos_ >> 3U);
+        const size_t first = bitPos_ >> 3U;
         const uint32_t off = static_cast<uint32_t>(bitPos_ & 7U);
-        p[0] = static_cast<uint8_t>(p[0] | static_cast<uint8_t>(value << off));
-        for (uint32_t written = 8U - off; written < bitCount; written += 8U) {
-            ++p;
-            *p = static_cast<uint8_t>(value >> written);
+        bytes_[first] = static_cast<uint8_t>(bytes_[first] | static_cast<uint8_t>(value << off));
+        // Byte k (> first) receives bits starting at (8 * (k - first) - off); k < needBytes.
+        uint32_t shift = 8U - off;
+        for (size_t k = first + 1; k < needBytes; ++k, shift += 8U) {
+            bytes_[k] = static_cast<uint8_t>(value >> shift);
         }
         bitPos_ += bitCount;
     }

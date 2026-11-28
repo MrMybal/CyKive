@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.1.0</strong></a><br><strong>En développement</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.2.0</strong></a><br><strong>En développement</strong></p>
       <sub>Distribution des sources</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 Une **bibliothèque C++20 autonome de sérialisation, de versionnement des schémas et de réflexion**, destinée aux développeurs d'applications, de moteurs et d'outils. Une seule déclaration de schéma permet de produire des sauvegardes binaires, du JSON lisible, des migrations, une inspection dynamique et des mises à jour différentielles. La bibliothèque n'impose aucune dépendance externe.
 
-> **En développement · 0.1.0**
+> **En développement · 0.2.0**
 >
 > L'implémentation initiale est disponible sous forme de sources. Consultez les [notes de version et limites](VERSION.fr.md) avant intégration et signalez les problèmes dans le [suivi des issues](https://github.com/MrMybal/CyKive/issues).
 
@@ -72,7 +72,7 @@ Liez séparément `CyKive::Core`, `CyKive::Json` ou `CyKive::BitStream` selon vo
 <details>
 <summary>Options de compilation et exemples</summary>
 
-Les options du produit sont désactivées par défaut : `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS` et `CYKIVE_SANITIZE_ADDRESS`.
+Les options du produit sont désactivées par défaut : `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS`, `CYKIVE_BUILD_BENCHMARKS`, `CYKIVE_BUILD_LIBFUZZER` (Clang), `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD` et `CYKIVE_SANITIZE_ADDRESS`. `python scripts/ci.py` lance toutes les configurations dont la chaîne d'outils est installée (MSVC, ASan, Clang, GCC sous WSL, NDK Android, fuzzing, vérification de l'installation) et affiche un récapitulatif.
 
 Lancez `build/release/cykive_example_BasicSerialization` (ajoutez `.exe` sous Windows) pour un aller-retour binaire/JSON. Les autres [exemples](examples/) présentent les migrations, la réflexion et les deltas de prefabs ou de snapshots réseau.
 

@@ -3,7 +3,9 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace cykive {
 
@@ -264,7 +266,24 @@ void formatValueImpl(const JsonValue& val, int depth, const JsonWriteOptions& op
 } // namespace
 
 bool isValidUtf8(std::string_view text) noexcept {
-    for (size_t i = 0; i < text.size();) {
+    const size_t n = text.size();
+    for (size_t i = 0; i < n;) {
+        // ASCII fast path: 8 bytes at a time while no byte has its high bit set.
+        while (n - i >= 8) {
+            uint64_t word = 0;
+            std::memcpy(&word, text.data() + i, sizeof word);
+            if ((word & 0x8080808080808080ULL) != 0) {
+                break;
+            }
+            i += 8;
+        }
+        if (i >= n) {
+            break;
+        }
+        if (static_cast<unsigned char>(text[i]) < 0x80U) {
+            ++i;
+            continue;
+        }
         const size_t len = utf8SequenceLengthAt(text, i);
         if (len == 0) {
             return false;

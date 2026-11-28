@@ -1,0 +1,141 @@
+#pragma once
+
+// Optional LZ4 compression codec (block format, no LZ4 frame).
+//
+// This header requires liblz4 (lz4.h / lz4hc.h). Link the CMake target CyKive::Lz4 (configure
+// CyKive with -DCYKIVE_WITH_LZ4=ON), which adds the library and defines CYKIVE_HAS_LZ4=1.
+// The core CyKive libraries never depend on LZ4.
+
+#if defined(__has_include)
+#if !__has_include(<lz4.h>) || !__has_include(<lz4hc.h>)
+#error "cykive/compression/Lz4Codec.h requires liblz4 headers; configure CyKive with CYKIVE_WITH_LZ4=ON and link CyKive::Lz4"
+#endif
+#endif
+
+#include <lz4.h>
+#include <lz4hc.h>
+
+#include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <vector>
+
+#include "cykive/binary/Compression.h"
+#include "cykive/core/Limits.h"
+#include "cykive/core/Status.h"
+
+namespace cykive {
+
+// Raw LZ4 blocks (LZ4_compress_* / LZ4_decompress_safe). The uncompressed size is not stored in
+// the block: CyKive documents already carry it next to the codec ID, and decompress() requires
+// the decoded size to match it exactly.
+//
+// Compression level:
+//   0 (default)  LZ4_compress_default
+//   1..12        LZ4 HC (LZ4_compress_HC) at that level; values above 12 behave like 12
+//   < 0          LZ4_compress_fast with acceleration = -level (faster, larger output)
+// Every level produces the same block format, so the reader does not need to know the level.
+// Inputs and outputs are limited to LZ4_MAX_INPUT_SIZE (~2 GiB, below INT_MAX).
+class Lz4CompressionCodec final : public ICompressionCodec {
+public:
+    static constexpr uint32_t kCodecId = 0x4C5A3431U; // "LZ41"
+    static constexpr int kDefaultLevel = 0;
+    // A valid LZ4 block cannot expand by more than 255x (a 255 match-length extension byte is the
+    // densest token). Declarations above this bound are rejected before allocating anything.
+    static constexpr uint64_t kMaxExpansionRatio = 255;
+    static constexpr uint64_t kExpansionSlack = 64;
+
+    explicit Lz4CompressionCodec(int level = kDefaultLevel) noexcept : level_(level) {}
+
+    [[nodiscard]] int level() const noexcept { return level_; }
+
+    [[nodiscard]] uint32_t codecId() const noexcept override {
+        return kCodecId;
+    }
+
+    [[nodiscard]] Status compress(
+        std::span<const uint8_t> input,
+        std::vector<uint8_t>& output) const override {
+        output.clear();
+        if (input.size() > static_cast<size_t>(LZ4_MAX_INPUT_SIZE)) {
+            return Status::error(ErrorCode::CompressionError, "LZ4 input exceeds LZ4_MAX_INPUT_SIZE");
+        }
+        const int srcSize = static_cast<int>(input.size());
+        const int bound = LZ4_compressBound(srcSize);
+        if (bound <= 0) {
+            return Status::error(ErrorCode::CompressionError, "LZ4_compressBound failed");
+        }
+        output.resize(static_cast<size_t>(bound));
+        const char* src = input.empty() ? &kEmpty : reinterpret_cast<const char*>(input.data());
+        char* dst = reinterpret_cast<char*>(output.data());
+
+        int written = 0;
+        if (level_ > 0) {
+            written = LZ4_compress_HC(src, dst, srcSize, bound, level_);
+        } else if (level_ < 0) {
+            const int acceleration = level_ == INT_MIN ? INT_MAX : -level_;
+            written = LZ4_compress_fast(src, dst, srcSize, bound, acceleration);
+        } else {
+            written = LZ4_compress_default(src, dst, srcSize, bound);
+        }
+        if (written <= 0) {
+            output.clear();
+            return Status::error(ErrorCode::CompressionError, "LZ4 compression failed");
+        }
+        output.resize(static_cast<size_t>(written));
+        return Status::ok();
+    }
+
+    [[nodiscard]] Status decompress(
+        std::span<const uint8_t> input,
+        uint64_t expectedUncompressedSize,
+        std::vector<uint8_t>& output,
+        const ReadLimits& limits) const override {
+        output.clear();
+        // The declared size is untrusted: validate it before reserving anything.
+        if (expectedUncompressedSize > limits.maxTotalAllocationBytes ||
+            expectedUncompressedSize > static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
+            return Status::error(
+                ErrorCode::AllocationLimitExceeded,
+                "Decompressed payload exceeds ReadLimits::maxTotalAllocationBytes");
+        }
+        if (input.size() > static_cast<size_t>(LZ4_MAX_INPUT_SIZE) ||
+            expectedUncompressedSize > static_cast<uint64_t>(LZ4_MAX_INPUT_SIZE)) {
+            return Status::error(ErrorCode::CompressionError, "LZ4 block exceeds LZ4_MAX_INPUT_SIZE");
+        }
+        uint64_t maxPossible = 0;
+        if (!AllocationBudget::multiplyChecked(static_cast<uint64_t>(input.size()), kMaxExpansionRatio, maxPossible) ||
+            expectedUncompressedSize > maxPossible + kExpansionSlack) {
+            return Status::error(
+                ErrorCode::CompressionError,
+                "Declared LZ4 uncompressed size is impossible for the compressed input size");
+        }
+
+        output.resize(static_cast<size_t>(expectedUncompressedSize));
+        const char* src = input.empty() ? &kEmpty : reinterpret_cast<const char*>(input.data());
+        char dummy = 0;
+        char* dst = output.empty() ? &dummy : reinterpret_cast<char*>(output.data());
+        const int decoded = LZ4_decompress_safe(
+            src,
+            dst,
+            static_cast<int>(input.size()),
+            static_cast<int>(expectedUncompressedSize));
+        if (decoded < 0) {
+            output.clear();
+            return Status::error(ErrorCode::CompressionError, "Corrupted or truncated LZ4 block");
+        }
+        if (static_cast<uint64_t>(decoded) != expectedUncompressedSize) {
+            output.clear();
+            return Status::error(ErrorCode::CompressionError, "LZ4 decompressed size mismatch");
+        }
+        return Status::ok();
+    }
+
+private:
+    static constexpr char kEmpty = 0;
+    int level_ = kDefaultLevel;
+};
+
+} // namespace cykive

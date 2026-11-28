@@ -24,6 +24,11 @@ constexpr bool kExactBudgets = true;
 #endif
 } // namespace
 
+// GCC flags free() on memory from the replaced operator new as a mismatch; here both sides are
+// the malloc/free pair on purpose.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 void* operator new(std::size_t size) {
     g_allocations.fetch_add(1, std::memory_order_relaxed);
     if (void* p = std::malloc(size == 0 ? 1 : size)) {

@@ -63,6 +63,9 @@ struct TypeInfo {
     SchemaVersion version = 1;
     size_t sizeBytes = 0;
     size_t alignmentBytes = 0;
+    // Set when a polymorphic binding is registered for this type. Like every TypeInfo field, read
+    // it only after registration has completed (register types at startup, before other threads
+    // inspect them); the registry's own lookups never read it.
     TypeId baseTypeId = kInvalidTypeId;
     bool isPolymorphic = false;
     std::vector<RuntimeFieldInfo> fields;

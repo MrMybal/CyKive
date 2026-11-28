@@ -329,7 +329,8 @@ template <typename T>
         return WireType::Fixed32;
     } else if constexpr (std::is_same_v<U, double>) {
         return WireType::Fixed64;
-    } else if constexpr (std::is_same_v<U, std::string> || kIsByteVector<U>) {
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
+                         kIsByteVector<U>) {
         return WireType::Bytes;
     } else if constexpr (kIsStdVector<U> || kIsStdArray<U> || kIsStdSpan<U>) {
         using Elem = typename U::value_type;

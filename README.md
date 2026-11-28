@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.1.0</strong></a><br><strong>Development</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.2.0</strong></a><br><strong>Development</strong></p>
       <sub>Source distribution</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 A standalone **C++20 serialization, schema versioning and reflection library** for application, engine and tools developers. One schema declaration supports binary saves, readable JSON, migrations, runtime inspection and delta updates. The library has no mandatory external dependencies.
 
-> **Development · 0.1.0**
+> **Development · 0.2.0**
 >
 > The initial implementation is available as source. Review the [version notes and limitations](VERSION.md) before integration and report problems in the [issue tracker](https://github.com/MrMybal/CyKive/issues).
 
@@ -72,7 +72,7 @@ Link `CyKive::Core`, `CyKive::Json` or `CyKive::BitStream` separately when appro
 <details>
 <summary>Build options and examples</summary>
 
-Product options default to `OFF`: `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS` and `CYKIVE_SANITIZE_ADDRESS`.
+Product options default to `OFF`: `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS`, `CYKIVE_BUILD_BENCHMARKS`, `CYKIVE_BUILD_LIBFUZZER` (Clang), `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD` and `CYKIVE_SANITIZE_ADDRESS`. `python scripts/ci.py` runs every configuration whose toolchain is installed (MSVC, ASan, Clang, GCC in WSL, Android NDK, fuzzing, install check) and prints a summary.
 
 Run `build/release/cykive_example_BasicSerialization` (add `.exe` on Windows) for a binary/JSON round trip. Other [examples](examples/) cover migrations, reflection and prefab/network deltas.
 
