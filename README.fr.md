@@ -1,11 +1,103 @@
-# CyKive
+<table width="100%">
+  <tr>
+    <td width="300" align="left" valign="top">
+      <a href="Documentation/Documentation.html#/fr/overview">Manuel · HTML local</a><br>
+      <a href="https://github.com/MrMybal/CyKive">Dépôt</a><br><br>
+      <sub>README</sub><br>
+      <a href="README.md">English</a> · <a href="README.fr.md">Français</a>
+    </td>
+    <td width="400" align="center" valign="middle">
+      <strong>CyKive</strong><br><sub>C++20 · Binaire · JSON · BitStream</sub>
+    </td>
+    <td width="300" align="right" valign="top">
+      <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.1.0</strong></a><br><strong>En développement</strong></p>
+      <sub>Distribution des sources</sub>
+    </td>
+  </tr>
+</table>
 
-Librairie **C++20 standalone** (licence MIT, zéro dépendance externe obligatoire) combinant sérialisation binaire/JSON/BitStream, versioning longue durée (« éternel ») et réflexion légère pour l'écosystème **Cyngine**.
+<h1 align="center">CyKive</h1>
 
-## Fonctionnalités Clés
-- **Binaire `.cykive` ultra-rapide et déterministe** : en-tête 40 octets little-endian, checksum XXH64, tableaux `BulkPodArray` contigus, allocateur `Arena` zéro-allocation, interface `ICompressionCodec` pluggable.
-- **Versioning éternel sur 3 niveaux** : évolution automatique par `FieldId` + `UnknownFieldsBag`, chaînes de migrations explicites (`v1 -> v2 -> v3 -> vN`) avec détection de cycles/trous, et mode *self-describing* (`SchemaTable` + `DynamicDocument`).
-- **JSON / JSONC C++20 pur** : clés triées Git-friendly, support des `.alias(...)`, migrations JSON, conversion sans perte `.cykive` <-> `.json` + outil `cykive_cli`.
-- **BitStream & Delta-Diff** : quaternions *Smallest-Three*, flottants quantifiés, `DeltaCodec` récursif pour Prefabs `CyECS`, Undo/Redo et snapshots réseau.
+Une **bibliothèque C++20 autonome de sérialisation, de versionnement des schémas et de réflexion**, destinée aux développeurs d'applications, de moteurs et d'outils. Une seule déclaration de schéma permet de produire des sauvegardes binaires, du JSON lisible, des migrations, une inspection dynamique et des mises à jour différentielles. La bibliothèque n'impose aucune dépendance externe.
 
-Voir [docs/ConsumerHandoff.md](docs/ConsumerHandoff.md) pour le contrat d'intégration CMake `CyKive::CyKive`.
+> **En développement · 0.1.0**
+>
+> L'implémentation initiale est disponible sous forme de sources. Consultez les [notes de version et limites](VERSION.fr.md) avant intégration et signalez les problèmes dans le [suivi des issues](https://github.com/MrMybal/CyKive/issues).
+
+## Utiliser CyKive
+
+Attribuez à chaque type persistant un nom stable et à chaque champ un identifiant numérique permanent. CyKive utilise ces identifiants pour lire d'anciennes données, appliquer des valeurs par défaut et conserver les champs inconnus en option. Les chaînes de migrations explicites traitent les changements structurels nécessitant du code applicatif.
+
+Utilisez les documents `.cykive` pour le stockage, JSON/JSONC pour les données éditables, et les flux de bits ou deltas issus des schémas pour les snapshots, prefabs et systèmes d'annulation. L'outil optionnel `cykive_cli` inspecte, valide, convertit et compare les documents sans les en-têtes de l'application. Les schémas embarqués préservent les noms des champs.
+
+Le [manuel bilingue](Documentation/Documentation.html#/fr/overview) couvre l'intégration, un exemple C++ complet, la sérialisation, les migrations, la réflexion, les deltas, la CLI et le dépannage. Après clonage ou téléchargement du dépôt, ouvrez directement `Documentation/Documentation.html` dans un navigateur, en conservant `DocData/` à côté. L'interface du dépôt GitHub affiche le code HTML au lieu d'exécuter le lecteur.
+
+## Fonctionnalités
+
+- **Binaire déterministe** : en-tête little-endian de 40 octets, checksum XXH64, maps triées, tableaux numériques contigus et chemins de copie scalaire/AVX2/NEON.
+- **Schémas pérennes** : `FieldId` permanents, valeurs par défaut, `UnknownFieldsBag` optionnel, conversions chaînées via `MigrationRegistry` et métadonnées `SchemaTable` embarquées en option.
+- **JSON/JSONC** : lecture/écriture typée, alias, clés triées, commentaires/virgules finales configurables et représentation de conversion dynamique conservant les métadonnées du format.
+- **Flux de bits et deltas** : entiers bornés, flottants quantifiés, quaternions Smallest-Three et changements récursifs par champ. Les deltas nécessitent la bonne base et le même schéma.
+- **Réflexion dynamique** : métadonnées des champs et lecture/écriture via `TypeRegistry`, à partir de la même déclaration `TypeSchema<T>`.
+
+---
+
+## Installation
+
+Utilisez un compilateur C++20, **CMake 3.24+** et Ninja. Sous Windows, lancez les commandes dans un terminal développeur Visual Studio x64. Le dépôt contient des configurations CI Windows/MSVC, Linux/GCC et macOS/Clang, et un script Android ; il ne s'agit pas de téléchargements binaires pour ces plateformes.
+
+```sh
+git clone https://github.com/MrMybal/CyKive.git
+cd CyKive
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_TESTS=ON -DCYKIVE_BUILD_CLI=ON -DCYKIVE_BUILD_EXAMPLES=ON
+cmake --build build/release
+ctest --test-dir build/release --output-on-failure
+cmake --install build/release --prefix build/install
+```
+
+## Intégrer la bibliothèque
+
+Faites pointer `CMAKE_PREFIX_PATH` vers le préfixe d'installation, puis liez une cible exportée :
+
+```cmake
+find_package(CyKive CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE CyKive::CyKive)
+```
+
+Incluez `<cykive/CyKive.h>`, spécialisez `cykive::TypeSchema<T>`, puis appelez `BinaryWriter::writeDocument(value)` et `BinaryReader::readDocument<T>(bytes)`. Vérifiez chaque `Result` avant d'accéder à sa valeur. Le [démarrage rapide](Documentation/Documentation.html#/fr/quickstart#example) fournit un programme complet.
+
+Liez séparément `CyKive::Core`, `CyKive::Json` ou `CyKive::BitStream` selon vos besoins. Consultez le [contrat consommateur](docs/ConsumerHandoff.md).
+
+<details>
+<summary>Options de compilation et exemples</summary>
+
+Les options du produit sont désactivées par défaut : `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS` et `CYKIVE_SANITIZE_ADDRESS`.
+
+Lancez `build/release/cykive_example_BasicSerialization` (ajoutez `.exe` sous Windows) pour un aller-retour binaire/JSON. Les autres [exemples](examples/) présentent les migrations, la réflexion et les deltas de prefabs ou de snapshots réseau.
+
+Python 3 sert aux scripts optionnels de compilation et de validation. La compilation C++ et la lecture du manuel ne nécessitent pas Node.js. L'[outillage documentaire séparé](.CyDocBuild/README.md) utilise Node.js 22+ et fixe **CyDoc 0.2.0**.
+
+</details>
+
+---
+
+## Licence
+
+CyKive utilise la [licence MIT](LICENSE). Copyright © 2026 MrMybal CyberAlien.
+
+| Bibliothèque · sources | Licence · texte | Utilisation / périmètre |
+| --- | --- | --- |
+| Bibliothèque C++ CyKive | [MIT](LICENSE) | Core, JSON, BitStream et CLI ; aucune bibliothèque tierce obligatoire à l'exécution. |
+| [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [Notice MIT](Documentation/DocData/assets/CyDoc-LICENSE.txt) | Lecteur du manuel et génération documentaire ; indépendants de la bibliothèque C++. |
+| [marked](https://github.com/markedjs/marked) | [MIT](https://github.com/markedjs/marked/blob/v17.0.6/LICENSE.md) | Compilation Markdown lors de la génération. |
+| [PrismJS](https://github.com/PrismJS/prism) | [MIT](https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE) | Coloration du code lors de la génération. |
+| [esbuild](https://github.com/evanw/esbuild) | [MIT](https://github.com/evanw/esbuild/blob/v0.25.12/LICENSE.md) | Création du bundle du lecteur documentaire. |
+
+Conservez les notices de licence fournies lors de la redistribution de la bibliothèque ou du manuel. Les versions exactes de l'outillage documentaire figurent dans [.CyDocBuild/package-lock.json](.CyDocBuild/package-lock.json).
+
+## Références
+
+- [Manuel anglais](Documentation/Documentation.html#/en/overview) · [Manuel français](Documentation/Documentation.html#/fr/overview)
+- [Notes de version](VERSION.fr.md) · [Format binaire](docs/BinaryFormat.md) · [Exemples](examples/)
+- [Dépôt des sources](https://github.com/MrMybal/CyKive) · [Suivi des problèmes](https://github.com/MrMybal/CyKive/issues)

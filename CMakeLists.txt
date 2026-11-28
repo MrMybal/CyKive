@@ -210,3 +210,7 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/CyKiveConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyKive
 )
+
+install(DIRECTORY Documentation
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}
+)

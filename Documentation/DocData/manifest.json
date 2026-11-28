@@ -1,0 +1,1219 @@
+{
+  "schemaVersion": 1,
+  "name": "CyKive",
+  "version": "0.1.0",
+  "defaultLocale": "en",
+  "locales": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "fr",
+      "label": "Français"
+    }
+  ],
+  "aliases": {},
+  "pages": [
+    {
+      "id": "api",
+      "title": "Public API entry points",
+      "description": "Locate the public headers, main operations and result contracts.",
+      "section": "Reference",
+      "parent": "overview",
+      "order": 80,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"entry-points\">Headers and operations<a class=\"heading-anchor\" href=\"#/en/api/entry-points\" aria-label=\"Link to Headers and operations\">#</a></h2><p>Use <code>#include &lt;cykive/CyKive.h&gt;</code> for the umbrella interface, or include the headers below individually. All names belong to namespace <code>cykive</code>. <code>T</code> denotes a supported value with a declared schema when required.</p>\n<table>\n<thead>\n<tr>\n<th>Header under <code>cykive/</code></th>\n<th>Operation</th>\n<th>Contract</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>binary/BinaryWriter.h</code></td>\n<td><code>BinaryWriter::writeDocument&lt;T&gt;(const T&amp;, const WriteOptions&amp; = {})</code></td>\n<td><code>Result&lt;std::vector&lt;uint8_t&gt;&gt;</code>; owns encoded bytes</td>\n</tr>\n<tr>\n<td><code>binary/BinaryReader.h</code></td>\n<td><code>BinaryReader::readDocument&lt;T&gt;(std::span&lt;const uint8_t&gt;, const ReadOptions&amp; = {})</code></td>\n<td><code>Result&lt;T&gt;</code>; decodes with configured limits</td>\n</tr>\n<tr>\n<td><code>json/JsonWriter.h</code></td>\n<td><code>JsonWriter::writeToString&lt;T&gt;(const T&amp;, const JsonWriteOptions&amp; = {})</code></td>\n<td><code>Result&lt;std::string&gt;</code>; UTF-8 JSON</td>\n</tr>\n<tr>\n<td><code>json/JsonReader.h</code></td>\n<td><code>JsonReader::readFromString&lt;T&gt;(std::string_view, const JsonReadOptions&amp; = {})</code></td>\n<td><code>Result&lt;T&gt;</code>; typed JSON decoding</td>\n</tr>\n<tr>\n<td><code>json/Convert.h</code></td>\n<td><code>convertBinaryToJson&lt;T&gt;</code> / <code>convertJsonToBinary&lt;T&gt;</code></td>\n<td>Typed conversion using <code>TypeSchema&lt;T&gt;</code></td>\n</tr>\n<tr>\n<td><code>json/Convert.h</code></td>\n<td><code>convertDynamicBinaryToJson</code> / <code>convertDynamicJsonToBinary</code></td>\n<td>Conversion retaining the dynamic wire representation</td>\n</tr>\n<tr>\n<td><code>versioning/DynamicDocument.h</code></td>\n<td><code>DynamicDocument::readFromBytes</code> / <code>writeToBytes</code> / <code>diff</code></td>\n<td>Inspect, encode and compare dynamic documents</td>\n</tr>\n<tr>\n<td><code>versioning/MigrationRegistry.h</code></td>\n<td><code>addMigration&lt;FromT, ToT&gt;</code> / <code>validate</code></td>\n<td>Register application conversions and check the chain</td>\n</tr>\n<tr>\n<td><code>reflect/TypeRegistry.h</code></td>\n<td><code>registerType&lt;T&gt;</code> / <code>getField</code> / <code>setField</code></td>\n<td>Metadata and checked dynamic field access</td>\n</tr>\n<tr>\n<td><code>bitstream/DeltaCodec.h</code></td>\n<td><code>DeltaCodec::encodeDelta&lt;T&gt;</code> / <code>applyDeltaBytes&lt;T&gt;</code></td>\n<td>Encode changes and apply them to the matching baseline</td>\n</tr>\n</tbody></table>\n<h2 id=\"results\">Results and lifetimes<a class=\"heading-anchor\" href=\"#/en/api/results\" aria-label=\"Link to Results and lifetimes\">#</a></h2><p>Test <code>Result&lt;T&gt;</code> or <code>Status</code> as a boolean before using a result. A failure exposes an <code>ErrorCode</code>, message and optional field path through <code>status()</code>. <code>Status::toString()</code> formats those details.</p>\n<p>Input spans and object pointers refer to caller-owned memory during the operation. Options hold pointers to registries, codecs and arenas; keep those objects alive for the operation and for any returned view backed by arena storage. A returned byte vector or string owns its data.</p>\n<p>This reference lists the main application entry points. The installed headers contain the complete public overloads. See <a href=\"#/en/serialization/options\">limits and options</a>, <a href=\"#/en/versioning/migrations\">migrations</a> and <a href=\"#/en/bitstream/packing\">bitstreams</a> for practical usage.</p>\n",
+      "text": "Headers and operations # Use #include <cykive/CyKive.h> for the umbrella interface, or include the headers below individually. All names belong to namespace cykive . T denotes a supported value with a declared schema when required. Header under cykive/ Operation Contract binary/BinaryWriter.h BinaryWriter::writeDocument<T>(const T&, const WriteOptions& = {}) Result<std::vector<uint8_t>> ; owns encoded bytes binary/BinaryReader.h BinaryReader::readDocument<T>(std::span<const uint8_t>, const ReadOptions& = {}) Result<T> ; decodes with configured limits json/JsonWriter.h JsonWriter::writeToString<T>(const T&, const JsonWriteOptions& = {}) Result<std::string> ; UTF-8 JSON json/JsonReader.h JsonReader::readFromString<T>(std::string_view, const JsonReadOptions& = {}) Result<T> ; typed JSON decoding json/Convert.h convertBinaryToJson<T> / convertJsonToBinary<T> Typed conversion using TypeSchema<T> json/Convert.h convertDynamicBinaryToJson / convertDynamicJsonToBinary Conversion retaining the dynamic wire representation versioning/DynamicDocument.h DynamicDocument::readFromBytes / writeToBytes / diff Inspect, encode and compare dynamic documents versioning/MigrationRegistry.h addMigration<FromT, ToT> / validate Register application conversions and check the chain reflect/TypeRegistry.h registerType<T> / getField / setField Metadata and checked dynamic field access bitstream/DeltaCodec.h DeltaCodec::encodeDelta<T> / applyDeltaBytes<T> Encode changes and apply them to the matching baseline Results and lifetimes # Test Result<T> or Status as a boolean before using a result. A failure exposes an ErrorCode , message and optional field path through status() . Status::toString() formats those details. Input spans and object pointers refer to caller-owned memory during the operation. Options hold pointers to registries, codecs and arenas; keep those objects alive for the operation and for any returned view backed by arena storage. A returned byte vector or string owns its data. This reference lists the main application entry points. The installed headers contain the complete public overloads. See limits and options , migrations and bitstreams for practical usage.",
+      "headings": [
+        {
+          "id": "entry-points",
+          "text": "Headers and operations",
+          "level": 2
+        },
+        {
+          "id": "results",
+          "text": "Results and lifetimes",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "entry-points",
+          "start": 25,
+          "end": 1504
+        },
+        {
+          "anchor": "results",
+          "start": 1529,
+          "end": 2185
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/serialization/options",
+        "#/en/versioning/migrations",
+        "#/en/bitstream/packing"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "bitstream",
+      "title": "Bitstreams and delta updates",
+      "description": "Pack bounded values and transmit changes relative to a baseline.",
+      "section": "Manual",
+      "parent": "overview",
+      "order": 50,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"packing\">Pack a value<a class=\"heading-anchor\" href=\"#/en/bitstream/packing\" aria-label=\"Link to Pack a value\">#</a></h2><p><code>BitWriter</code> and <code>BitReader</code> pack bits least-significant-bit first. The reader must use the same ranges, bit counts and operation order as the writer.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>BitWriter writer<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">auto</span> packed <span class=\"token operator\">=</span> writer<span class=\"token punctuation\">.</span><span class=\"token function\">writeQuantizedFloat</span><span class=\"token punctuation\">(</span><span class=\"token number\">0.75f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">10</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>packed<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\">cykive<span class=\"token double-colon punctuation\">::</span>BitReader <span class=\"token function\">reader</span><span class=\"token punctuation\">(</span>writer<span class=\"token punctuation\">.</span><span class=\"token function\">buffer</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"><span class=\"token keyword\">float</span> value <span class=\"token operator\">=</span> <span class=\"token number\">0</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">auto</span> unpacked <span class=\"token operator\">=</span> reader<span class=\"token punctuation\">.</span><span class=\"token function\">readQuantizedFloat</span><span class=\"token punctuation\">(</span><span class=\"token number\">0.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">10</span><span class=\"token punctuation\">,</span> value<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>unpacked<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Quantization trades precision for size. Use <code>writeRangedInt</code> for bounded integers and <code>writeUnitQuatSmallestThree</code> for unit quaternions. Smallest-Three stores the omitted component&#39;s index plus three quantized components; both ends must agree on bits per component. Validate ranges and normalize quaternions in the application.</p>\n<h2 id=\"deltas\">Apply a delta<a class=\"heading-anchor\" href=\"#/en/bitstream/deltas\" aria-label=\"Link to Apply a delta\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token keyword\">auto</span> patch <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">DeltaCodec</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">encodeDelta</span><span class=\"token punctuation\">(</span>baseline<span class=\"token punctuation\">,</span> current<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>patch<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> restored <span class=\"token operator\">=</span> baseline<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\"><span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">DeltaCodec</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">applyDeltaBytes</span><span class=\"token punctuation\">(</span>restored<span class=\"token punctuation\">,</span> patch<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L5\" data-line=\"5\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Keep the baseline and schema consistent on both sides. Deltas carry type/schema checks and recursively encode changed fields, small sequence element masks and map removals/upserts. The full delta includes framing even when no fields change; do not assume every unchanged object occupies one bit on the wire.</p>\n<p>This mechanism can support prefab overrides, undo entries and network snapshots. Baseline identifiers, delivery, packet ordering and conflict resolution belong to your application. A delta is not a schema migration or a general patch that can be applied to any object.</p>\n",
+      "text": "Pack a value # BitWriter and BitReader pack bits least-significant-bit first. The reader must use the same ranges, bit counts and operation order as the writer. cpp Copy cykive :: BitWriter writer ; auto packed = writer . writeQuantizedFloat ( 0.75f , 0.0f , 1.0f , 10 ) ; if ( ! packed ) return 1 ; cykive :: BitReader reader ( writer . buffer ( ) ) ; float value = 0 ; auto unpacked = reader . readQuantizedFloat ( 0.0f , 1.0f , 10 , value ) ; if ( ! unpacked ) return 2 ; Quantization trades precision for size. Use writeRangedInt for bounded integers and writeUnitQuatSmallestThree for unit quaternions. Smallest-Three stores the omitted component's index plus three quantized components; both ends must agree on bits per component. Validate ranges and normalize quaternions in the application. Apply a delta # cpp Copy auto patch = cykive :: DeltaCodec :: encodeDelta ( baseline , current ) ; if ( ! patch ) return 1 ; auto restored = baseline ; auto status = cykive :: DeltaCodec :: applyDeltaBytes ( restored , patch . value ( ) ) ; if ( ! status ) return 2 ; Keep the baseline and schema consistent on both sides. Deltas carry type/schema checks and recursively encode changed fields, small sequence element masks and map removals/upserts. The full delta includes framing even when no fields change; do not assume every unchanged object occupies one bit on the wire. This mechanism can support prefab overrides, undo entries and network snapshots. Baseline identifiers, delivery, packet ordering and conflict resolution belong to your application. A delta is not a schema migration or a general patch that can be applied to any object. cykive::BitWriter writer; auto packed = writer.writeQuantizedFloat(0.75f, 0.0f, 1.0f, 10); if (!packed) return 1; cykive::BitReader reader(writer.buffer()); float value = 0; auto unpacked = reader.readQuantizedFloat(0.0f, 1.0f, 10, value); if (!unpacked) return 2; auto patch = cykive::DeltaCodec::encodeDelta(baseline, current); if (!patch) return 1; auto restored = baseline; auto status = cykive::DeltaCodec::applyDeltaBytes(restored, patch.value()); if (!status) return 2;",
+      "headings": [
+        {
+          "id": "packing",
+          "text": "Pack a value",
+          "level": 2
+        },
+        {
+          "id": "deltas",
+          "text": "Apply a delta",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-2-L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "packing",
+          "start": 15,
+          "end": 798
+        },
+        {
+          "anchor": "deltas",
+          "start": 815,
+          "end": 1643
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::BitWriter writer;\nauto packed = writer.writeQuantizedFloat(0.75f, 0.0f, 1.0f, 10);\nif (!packed) return 1;\ncykive::BitReader reader(writer.buffer());\nfloat value = 0;\nauto unpacked = reader.readQuantizedFloat(0.0f, 1.0f, 10, value);\nif (!unpacked) return 2;\nauto patch = cykive::DeltaCodec::encodeDelta(baseline, current);\nif (!patch) return 1;\nauto restored = baseline;\nauto status = cykive::DeltaCodec::applyDeltaBytes(restored, patch.value());\nif (!status) return 2;",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "cli",
+      "title": "Inspect and convert files",
+      "description": "Use cykive_cli for inspection, conversion, validation and semantic comparison.",
+      "section": "Manual",
+      "parent": "serialization",
+      "order": 60,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"commands\">Commands<a class=\"heading-anchor\" href=\"#/en/cli/commands\" aria-label=\"Link to Commands\">#</a></h2><p>Build with <code>CYKIVE_BUILD_CLI=ON</code>. The executable is <code>build/release/cykive_cli</code> for the documented Ninja build; add <code>.exe</code> on Windows. Replace the file names below with your own documents.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive_cli inspect save.cykive</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cykive_cli validate save.cykive</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cykive_cli to-json save.cykive save.json</span><span class=\"code-line\" id=\"L4\" data-line=\"4\">cykive_cli to-bin save.json restored.cykive</span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cykive_cli <span class=\"token function\">diff</span> save.cykive restored.cykive</span></code></pre></div><p><code>inspect</code> prints the document summary. <code>validate</code> parses the dynamic document and checks the encoded data. <code>to-json</code> writes to stdout when its output path is omitted. <code>to-bin</code> expects CyKive&#39;s dynamic JSON representation, such as output from <code>to-json</code>, rather than an arbitrary configuration JSON file.</p>\n<h2 id=\"names\">Readable names<a class=\"heading-anchor\" href=\"#/en/cli/names\" aria-label=\"Link to Readable names\">#</a></h2><p>Set <code>WriteOptions::embedSchema = true</code> in the producing application to retain field names and schema metadata for inspection. Without those metadata, dynamic fields can appear as numeric names such as <code>#1</code>.</p>\n<h2 id=\"exit-codes\">Exit status and file handling<a class=\"heading-anchor\" href=\"#/en/cli/exit-codes\" aria-label=\"Link to Exit status and file handling\">#</a></h2><table>\n<thead>\n<tr>\n<th>Command</th>\n<th>Code</th>\n<th>Meaning</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Successful operation</td>\n<td><code>0</code></td>\n<td>Operation completed; <code>diff</code> found no differences</td>\n</tr>\n<tr>\n<td><code>validate</code></td>\n<td><code>1</code></td>\n<td>Document validation failed</td>\n</tr>\n<tr>\n<td><code>diff</code></td>\n<td><code>1</code></td>\n<td>Semantic differences were found and printed</td>\n</tr>\n<tr>\n<td>Usage or other operation error</td>\n<td><code>2</code></td>\n<td>Read the message on stderr</td>\n</tr>\n</tbody></table>\n<p>Output files are truncated if they already exist. Choose a separate destination when you need to keep the original. The CLI loads the full input file before decoding; decoding limits do not cap that initial allocation. For a bounded application workflow, check file size before loading it.</p>\n",
+      "text": "Commands # Build with CYKIVE_BUILD_CLI=ON . The executable is build/release/cykive_cli for the documented Ninja build; add .exe on Windows. Replace the file names below with your own documents. sh Copy cykive_cli inspect save.cykive cykive_cli validate save.cykive cykive_cli to-json save.cykive save.json cykive_cli to-bin save.json restored.cykive cykive_cli diff save.cykive restored.cykive inspect prints the document summary. validate parses the dynamic document and checks the encoded data. to-json writes to stdout when its output path is omitted. to-bin expects CyKive's dynamic JSON representation, such as output from to-json , rather than an arbitrary configuration JSON file. Readable names # Set WriteOptions::embedSchema = true in the producing application to retain field names and schema metadata for inspection. Without those metadata, dynamic fields can appear as numeric names such as #1 . Exit status and file handling # Command Code Meaning Successful operation 0 Operation completed; diff found no differences validate 1 Document validation failed diff 1 Semantic differences were found and printed Usage or other operation error 2 Read the message on stderr Output files are truncated if they already exist. Choose a separate destination when you need to keep the original. The CLI loads the full input file before decoding; decoding limits do not cap that initial allocation. For a bounded application workflow, check file size before loading it. cykive_cli inspect save.cykive cykive_cli validate save.cykive cykive_cli to-json save.cykive save.json cykive_cli to-bin save.json restored.cykive cykive_cli diff save.cykive restored.cykive",
+      "headings": [
+        {
+          "id": "commands",
+          "text": "Commands",
+          "level": 2
+        },
+        {
+          "id": "names",
+          "text": "Readable names",
+          "level": 2
+        },
+        {
+          "id": "exit-codes",
+          "text": "Exit status and file handling",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "commands",
+          "start": 11,
+          "end": 687
+        },
+        {
+          "anchor": "names",
+          "start": 705,
+          "end": 908
+        },
+        {
+          "anchor": "exit-codes",
+          "start": 941,
+          "end": 1470
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cykive_cli inspect save.cykive\ncykive_cli validate save.cykive\ncykive_cli to-json save.cykive save.json\ncykive_cli to-bin save.json restored.cykive\ncykive_cli diff save.cykive restored.cykive",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "format",
+      "title": "Binary format reference",
+      "description": "Understand the version 1 header, flags and wire types.",
+      "section": "Reference",
+      "parent": "serialization",
+      "order": 70,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"header\">Fixed header<a class=\"heading-anchor\" href=\"#/en/format/header\" aria-label=\"Link to Fixed header\">#</a></h2><p>All fixed integers use little-endian byte order. The header is exactly 40 bytes.</p>\n<table>\n<thead>\n<tr>\n<th>Offset</th>\n<th>Size</th>\n<th>Field</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>0</td>\n<td>8</td>\n<td>Magic: <code>C Y K I V E 00 01</code></td>\n</tr>\n<tr>\n<td>8</td>\n<td>4</td>\n<td>Header flags</td>\n</tr>\n<tr>\n<td>12</td>\n<td>4</td>\n<td>Root schema version</td>\n</tr>\n<tr>\n<td>16</td>\n<td>8</td>\n<td>Root type ID</td>\n</tr>\n<tr>\n<td>24</td>\n<td>8</td>\n<td>Payload byte size</td>\n</tr>\n<tr>\n<td>32</td>\n<td>8</td>\n<td>XXH64 checksum of the payload when enabled</td>\n</tr>\n</tbody></table>\n<p>Flags are <code>EmbeddedSchema=1</code>, <code>CompressedBlocks=2</code>, <code>Deterministic=4</code> and <code>HasChecksum=8</code>. Compression frames contain a codec ID, uncompressed size and compressed bytes. An embedded schema precedes the root struct inside the uncompressed body.</p>\n<h2 id=\"wire-types\">Wire types<a class=\"heading-anchor\" href=\"#/en/format/wire-types\" aria-label=\"Link to Wire types\">#</a></h2><table>\n<thead>\n<tr>\n<th>ID</th>\n<th>Type</th>\n<th>Encoding</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>0</td>\n<td>VarIntUnsigned</td>\n<td>Unsigned LEB128, at most 10 bytes</td>\n</tr>\n<tr>\n<td>1</td>\n<td>VarIntSigned</td>\n<td>ZigZag then LEB128</td>\n</tr>\n<tr>\n<td>2 / 3</td>\n<td>Fixed32 / Fixed64</td>\n<td>4 / 8 little-endian bytes</td>\n</tr>\n<tr>\n<td>4</td>\n<td>Bytes</td>\n<td>VarUInt byte length, then bytes</td>\n</tr>\n<tr>\n<td>5</td>\n<td>Struct</td>\n<td>Byte size, schema version, field count and fields</td>\n</tr>\n<tr>\n<td>6</td>\n<td>Sequence</td>\n<td>Byte size, count, element wire type and elements</td>\n</tr>\n<tr>\n<td>7</td>\n<td>BulkPodArray</td>\n<td>Numeric kind, count and contiguous little-endian data</td>\n</tr>\n<tr>\n<td>8</td>\n<td>Map</td>\n<td>Byte size, count, key/value wire types and entries</td>\n</tr>\n<tr>\n<td>9</td>\n<td>Optional</td>\n<td>Presence byte, then inner wire type and value when present</td>\n</tr>\n<tr>\n<td>10</td>\n<td>Variant</td>\n<td>Byte size, concrete type ID, inner wire type and value</td>\n</tr>\n<tr>\n<td>11</td>\n<td>Null</td>\n<td>No payload</td>\n</tr>\n</tbody></table>\n<p>A struct field starts with a 16-bit field ID and an 8-bit wire type. Byte-size frames allow bounded readers and unknown-value skipping. Prefer the library&#39;s public readers over hand-written format manipulation, and check <a href=\"#/en/versioning/identities\">schema identity rules</a> when implementing another producer.</p>\n",
+      "text": "Fixed header # All fixed integers use little-endian byte order. The header is exactly 40 bytes. Offset Size Field 0 8 Magic: C Y K I V E 00 01 8 4 Header flags 12 4 Root schema version 16 8 Root type ID 24 8 Payload byte size 32 8 XXH64 checksum of the payload when enabled Flags are EmbeddedSchema=1 , CompressedBlocks=2 , Deterministic=4 and HasChecksum=8 . Compression frames contain a codec ID, uncompressed size and compressed bytes. An embedded schema precedes the root struct inside the uncompressed body. Wire types # ID Type Encoding 0 VarIntUnsigned Unsigned LEB128, at most 10 bytes 1 VarIntSigned ZigZag then LEB128 2 / 3 Fixed32 / Fixed64 4 / 8 little-endian bytes 4 Bytes VarUInt byte length, then bytes 5 Struct Byte size, schema version, field count and fields 6 Sequence Byte size, count, element wire type and elements 7 BulkPodArray Numeric kind, count and contiguous little-endian data 8 Map Byte size, count, key/value wire types and entries 9 Optional Presence byte, then inner wire type and value when present 10 Variant Byte size, concrete type ID, inner wire type and value 11 Null No payload A struct field starts with a 16-bit field ID and an 8-bit wire type. Byte-size frames allow bounded readers and unknown-value skipping. Prefer the library's public readers over hand-written format manipulation, and check schema identity rules when implementing another producer.",
+      "headings": [
+        {
+          "id": "header",
+          "text": "Fixed header",
+          "level": 2
+        },
+        {
+          "id": "wire-types",
+          "text": "Wire types",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "header",
+          "start": 15,
+          "end": 512
+        },
+        {
+          "anchor": "wire-types",
+          "start": 526,
+          "end": 1396
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/versioning/identities"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "overview",
+      "title": "CyKive",
+      "description": "Choose a workflow for persistence, inspection or delta updates.",
+      "section": "Manual",
+      "order": 0,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"workflows\">One schema, several workflows<a class=\"heading-anchor\" href=\"#/en/overview/workflows\" aria-label=\"Link to One schema, several workflows\">#</a></h2><p>CyKive 0.1.0 is a standalone C++20 library for developers building save systems, editable configuration, asset tools or state synchronization. Declare a stable <code>TypeSchema&lt;T&gt;</code> once, then use its field IDs and metadata throughout your application.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"Schema-driven data\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 490 242\" width=\"490\" height=\"242\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 111L260 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M210 111L260 191\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"80\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"115\">TypeSchema&lt;T&gt;</tspan></text><rect x=\"260\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"365\" y=\"35\">Binary / JSON</tspan></text><rect x=\"260\" y=\"160\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"365\" y=\"195\">Reflection / Delta</tspan></text></svg><figcaption>Schema-driven data</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Read the diagram explanation</summary><p>A type schema feeds persistence and runtime tools.</p><p>Elements: TypeSchema&lt;T&gt; · Binary / JSON · Reflection / Delta</p><ol><li>TypeSchema&lt;T&gt; → Binary / JSON</li><li>TypeSchema&lt;T&gt; → Reflection / Delta</li></ol></details></figure><h2 id=\"start\">Start here<a class=\"heading-anchor\" href=\"#/en/overview/start\" aria-label=\"Link to Start here\">#</a></h2><ul>\n<li><a href=\"#/en/quickstart/example\">Integrate and serialize a value</a>.</li>\n<li><a href=\"#/en/serialization/formats\">Choose binary, JSON or dynamic conversion</a>.</li>\n<li><a href=\"#/en/versioning/identities\">Evolve persistent data</a>.</li>\n<li><a href=\"#/en/reflection/registry\">Inspect fields at runtime</a>.</li>\n<li><a href=\"#/en/bitstream/deltas\">Encode snapshots and changes</a>.</li>\n<li><a href=\"#/en/cli/commands\">Use the command-line tool</a>.</li>\n<li><a href=\"#/en/api/entry-points\">Look up public entry points</a> or <a href=\"#/en/troubleshooting/errors\">resolve an error</a>.</li>\n</ul>\n<h2 id=\"versions\">Versions and responsibilities<a class=\"heading-anchor\" href=\"#/en/overview/versions\" aria-label=\"Link to Versions and responsibilities\">#</a></h2><p>The library version, wire-format version <strong>1</strong> and application schema versions are independent. Keep the type name and field IDs stable for persisted data. Explicit migrations supply application-specific conversions; compatibility is not automatic for arbitrary structural changes.</p>\n<p>CyKive has no mandatory external library dependency. Compression is an optional application-provided codec. The separate manual reader uses CyDoc <strong>0.2.0</strong>. CyKive and CyDoc retain their respective MIT notices.</p>\n",
+      "text": "One schema, several workflows # CyKive 0.1.0 is a standalone C++20 library for developers building save systems, editable configuration, asset tools or state synchronization. Declare a stable TypeSchema<T> once, then use its field IDs and metadata throughout your application. TypeSchema<T> Binary / JSON Reflection / Delta Schema-driven data Read the diagram explanation A type schema feeds persistence and runtime tools. Elements: TypeSchema<T> · Binary / JSON · Reflection / Delta TypeSchema<T> → Binary / JSON TypeSchema<T> → Reflection / Delta Start here # Integrate and serialize a value . Choose binary, JSON or dynamic conversion . Evolve persistent data . Inspect fields at runtime . Encode snapshots and changes . Use the command-line tool . Look up public entry points or resolve an error . Versions and responsibilities # The library version, wire-format version 1 and application schema versions are independent. Keep the type name and field IDs stable for persisted data. Explicit migrations supply application-specific conversions; compatibility is not automatic for arbitrary structural changes. CyKive has no mandatory external library dependency. Compression is an optional application-provided codec. The separate manual reader uses CyDoc 0.2.0 . CyKive and CyDoc retain their respective MIT notices.",
+      "headings": [
+        {
+          "id": "workflows",
+          "text": "One schema, several workflows",
+          "level": 2
+        },
+        {
+          "id": "start",
+          "text": "Start here",
+          "level": 2
+        },
+        {
+          "id": "versions",
+          "text": "Versions and responsibilities",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "workflows",
+          "start": 32,
+          "end": 548
+        },
+        {
+          "anchor": "start",
+          "start": 562,
+          "end": 801
+        },
+        {
+          "anchor": "versions",
+          "start": 834,
+          "end": 1319
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/quickstart/example",
+        "#/en/serialization/formats",
+        "#/en/versioning/identities",
+        "#/en/reflection/registry",
+        "#/en/bitstream/deltas",
+        "#/en/cli/commands",
+        "#/en/api/entry-points",
+        "#/en/troubleshooting/errors"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "quickstart",
+      "title": "Integrate and save a value",
+      "description": "Build CyKive, link an application and complete a binary round trip.",
+      "section": "Manual",
+      "parent": "overview",
+      "order": 10,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"cmake\">Build and link<a class=\"heading-anchor\" href=\"#/en/quickstart/cmake\" aria-label=\"Link to Build and link\">#</a></h2><p>Use a C++20 compiler, CMake 3.24+ and Ninja. On Windows, open an x64 Visual Studio developer terminal. From the repository root:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build/release <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYKIVE_BUILD_EXAMPLES</span><span class=\"token operator\">=</span>ON <span class=\"token parameter variable\">-DCYKIVE_BUILD_CLI</span><span class=\"token operator\">=</span>ON</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build/release</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cmake <span class=\"token parameter variable\">--install</span> build/release <span class=\"token parameter variable\">--prefix</span> build/install</span></code></pre></div><p>In your application, set <code>CMAKE_PREFIX_PATH</code> to that install prefix and use:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token keyword\">find_package</span><span class=\"token punctuation\">(</span>CyKive CONFIG REQUIRED<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token keyword\">add_executable</span><span class=\"token punctuation\">(</span>my_app main.cpp<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">CyKive::CyKive</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CyKive::CyKive</code> includes Core, Json and BitStream. You can link <code>CyKive::Core</code>, <code>CyKive::Json</code> or <code>CyKive::BitStream</code> individually; Json and BitStream depend on Core.</p>\n<h2 id=\"example\">A complete program<a class=\"heading-anchor\" href=\"#/en/quickstart/example\" aria-label=\"Link to A complete program\">#</a></h2><p>Save this as your application&#39;s <code>main.cpp</code>. Field ID <code>1</code> and type name <code>demo.Settings</code> become persistent identities.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cykive/CyKive.h></span></span></span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\"> </span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\"><span class=\"token keyword\">struct</span> <span class=\"token class-name\">Settings</span> <span class=\"token punctuation\">{</span> <span class=\"token keyword\">uint32_t</span> volume <span class=\"token operator\">=</span> <span class=\"token number\">50</span><span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"code-3-L5\" data-line=\"5\"><span class=\"token keyword\">namespace</span> cykive <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L6\" data-line=\"6\"><span class=\"token keyword\">template</span> <span class=\"token operator\">&lt;</span><span class=\"token operator\">></span> <span class=\"token keyword\">struct</span> <span class=\"token class-name\">TypeSchema</span><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L7\" data-line=\"7\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">constexpr</span> std<span class=\"token double-colon punctuation\">::</span>string_view kTypeName <span class=\"token operator\">=</span> <span class=\"token string\">\"demo.Settings\"</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L8\" data-line=\"8\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">constexpr</span> SchemaVersion kVersion <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L9\" data-line=\"9\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">void</span> <span class=\"token function\">describe</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> s<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L10\" data-line=\"10\">        s<span class=\"token punctuation\">.</span><span class=\"token keyword\">template</span> <span class=\"token generic-function\"><span class=\"token function\">field</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span><span class=\"token number\">1</span><span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>Settings<span class=\"token double-colon punctuation\">::</span>volume<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L11\" data-line=\"11\">            <span class=\"token punctuation\">.</span><span class=\"token function\">defaultValue</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">uint32_t</span><span class=\"token punctuation\">(</span><span class=\"token number\">50</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L12\" data-line=\"12\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"code-3-L13\" data-line=\"13\"><span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L14\" data-line=\"14\"><span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"code-3-L15\" data-line=\"15\"> </span><span class=\"code-line\" id=\"code-3-L16\" data-line=\"16\"><span class=\"token keyword\">int</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L17\" data-line=\"17\">    <span class=\"token keyword\">auto</span> bytes <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">BinaryWriter</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">writeDocument</span><span class=\"token punctuation\">(</span>Settings<span class=\"token punctuation\">{</span><span class=\"token number\">75</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L18\" data-line=\"18\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>bytes<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L19\" data-line=\"19\">    <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span>BinaryReader<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">readDocument</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>bytes<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L20\" data-line=\"20\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L21\" data-line=\"21\">    <span class=\"token keyword\">return</span> loaded<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span>volume <span class=\"token operator\">==</span> <span class=\"token number\">75</span> <span class=\"token operator\">?</span> <span class=\"token number\">0</span> <span class=\"token operator\">:</span> <span class=\"token number\">3</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L22\" data-line=\"22\"><span class=\"token punctuation\">}</span></span></code></pre></div><p>The program returns <code>0</code> after recovering <code>75</code>. The writer produces bytes in memory; your application chooses how to store or transport them. <code>Result&lt;T&gt;::status().toString()</code> provides an error message when an operation fails.</p>\n<h2 id=\"next\">Next steps<a class=\"heading-anchor\" href=\"#/en/quickstart/next\" aria-label=\"Link to Next steps\">#</a></h2><p>The repository&#39;s <code>BasicSerialization</code> example adds strings, numeric vectors and JSON output. Read <a href=\"#/en/serialization/options\">serialization options</a> before selecting a persistent representation, and <a href=\"#/en/versioning/identities\">schema evolution</a> before changing saved types.</p>\n",
+      "text": "Build and link # Use a C++20 compiler, CMake 3.24+ and Ninja. On Windows, open an x64 Visual Studio developer terminal. From the repository root: sh Copy cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYKIVE_BUILD_EXAMPLES = ON -DCYKIVE_BUILD_CLI = ON cmake --build build/release cmake --install build/release --prefix build/install In your application, set CMAKE_PREFIX_PATH to that install prefix and use: cmake Copy find_package ( CyKive CONFIG REQUIRED ) add_executable ( my_app main.cpp ) target_link_libraries ( my_app PRIVATE CyKive::CyKive ) CyKive::CyKive includes Core, Json and BitStream. You can link CyKive::Core , CyKive::Json or CyKive::BitStream individually; Json and BitStream depend on Core. A complete program # Save this as your application's main.cpp . Field ID 1 and type name demo.Settings become persistent identities. cpp Copy # include <cykive/CyKive.h> struct Settings { uint32_t volume = 50 ; } ; namespace cykive { template < > struct TypeSchema < Settings > { static constexpr std :: string_view kTypeName = \"demo.Settings\" ; static constexpr SchemaVersion kVersion = 1 ; static void describe ( auto & s ) { s . template field < 1 > ( \"volume\" , & Settings :: volume ) . defaultValue ( uint32_t ( 50 ) ) ; } } ; } int main ( ) { auto bytes = cykive :: BinaryWriter :: writeDocument ( Settings { 75 } ) ; if ( ! bytes ) return 1 ; auto loaded = cykive :: BinaryReader :: readDocument < Settings > ( bytes . value ( ) ) ; if ( ! loaded ) return 2 ; return loaded . value ( ) . volume == 75 ? 0 : 3 ; } The program returns 0 after recovering 75 . The writer produces bytes in memory; your application chooses how to store or transport them. Result<T>::status().toString() provides an error message when an operation fails. Next steps # The repository's BasicSerialization example adds strings, numeric vectors and JSON output. Read serialization options before selecting a persistent representation, and schema evolution before changing saved types. cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_EXAMPLES=ON -DCYKIVE_BUILD_CLI=ON cmake --build build/release cmake --install build/release --prefix build/install find_package(CyKive CONFIG REQUIRED) add_executable(my_app main.cpp) target_link_libraries(my_app PRIVATE CyKive::CyKive) #include <cykive/CyKive.h> struct Settings { uint32_t volume = 50; }; namespace cykive { template <> struct TypeSchema<Settings> { static constexpr std::string_view kTypeName = \"demo.Settings\"; static constexpr SchemaVersion kVersion = 1; static void describe(auto& s) { s.template field<1>(\"volume\", &Settings::volume) .defaultValue(uint32_t(50)); } }; } int main() { auto bytes = cykive::BinaryWriter::writeDocument(Settings{75}); if (!bytes) return 1; auto loaded = cykive::BinaryReader::readDocument<Settings>(bytes.value()); if (!loaded) return 2; return loaded.value().volume == 75 ? 0 : 3; }",
+      "headings": [
+        {
+          "id": "cmake",
+          "text": "Build and link",
+          "level": 2
+        },
+        {
+          "id": "example",
+          "text": "A complete program",
+          "level": 2
+        },
+        {
+          "id": "next",
+          "text": "Next steps",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-3-L4",
+        "code-3-L5",
+        "code-3-L6",
+        "code-3-L7",
+        "code-3-L8",
+        "code-3-L9",
+        "code-3-L10",
+        "code-3-L11",
+        "code-3-L12",
+        "code-3-L13",
+        "code-3-L14",
+        "code-3-L15",
+        "code-3-L16",
+        "code-3-L17",
+        "code-3-L18",
+        "code-3-L19",
+        "code-3-L20",
+        "code-3-L21",
+        "code-3-L22"
+      ],
+      "searchSections": [
+        {
+          "anchor": "cmake",
+          "start": 17,
+          "end": 731
+        },
+        {
+          "anchor": "example",
+          "start": 753,
+          "end": 1771
+        },
+        {
+          "anchor": "next",
+          "start": 1785,
+          "end": 1998
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake",
+        "cpp"
+      ],
+      "code": "cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_EXAMPLES=ON -DCYKIVE_BUILD_CLI=ON\ncmake --build build/release\ncmake --install build/release --prefix build/install\nfind_package(CyKive CONFIG REQUIRED)\nadd_executable(my_app main.cpp)\ntarget_link_libraries(my_app PRIVATE CyKive::CyKive)\n#include <cykive/CyKive.h>\n\nstruct Settings { uint32_t volume = 50; };\n\nnamespace cykive {\ntemplate <> struct TypeSchema<Settings> {\n    static constexpr std::string_view kTypeName = \"demo.Settings\";\n    static constexpr SchemaVersion kVersion = 1;\n    static void describe(auto& s) {\n        s.template field<1>(\"volume\", &Settings::volume)\n            .defaultValue(uint32_t(50));\n    }\n};\n}\n\nint main() {\n    auto bytes = cykive::BinaryWriter::writeDocument(Settings{75});\n    if (!bytes) return 1;\n    auto loaded = cykive::BinaryReader::readDocument<Settings>(bytes.value());\n    if (!loaded) return 2;\n    return loaded.value().volume == 75 ? 0 : 3;\n}",
+      "assets": [],
+      "links": [
+        "#/en/serialization/options",
+        "#/en/versioning/identities"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "reflection",
+      "title": "Inspect fields at runtime",
+      "description": "Use schema metadata to implement editors and tools.",
+      "section": "Manual",
+      "parent": "overview",
+      "order": 40,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"registry\">Register a type<a class=\"heading-anchor\" href=\"#/en/reflection/registry\" aria-label=\"Link to Register a type\">#</a></h2><p>The same <code>TypeSchema&lt;T&gt;</code> used for serialization feeds <code>TypeRegistry</code>. After declaring the schema and constructing an object:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> registry <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">global</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> info <span class=\"token operator\">=</span> registry<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">registerType</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> value <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">getField</span><span class=\"token punctuation\">(</span>info<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>settings<span class=\"token punctuation\">,</span> <span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">setField</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">    info<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>settings<span class=\"token punctuation\">,</span> <span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">,</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">DynamicValue</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">uint64_t</span><span class=\"token punctuation\">(</span><span class=\"token number\">75</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Check the returned result/status. The opaque object pointer must designate a live object of the registered type. Reflection does not make an arbitrary pointer type-safe.</p>\n<h2 id=\"metadata\">Describe editor controls<a class=\"heading-anchor\" href=\"#/en/reflection/metadata\" aria-label=\"Link to Describe editor controls\">#</a></h2><p>Chain <code>.category(...)</code>, <code>.tooltip(...)</code>, <code>.range(min, max, step)</code> and <code>.flags(...)</code> onto schema fields. Runtime field metadata includes the permanent ID, name, aliases, value kind, wire type and these presentation hints. <code>info.fields</code> provides field iteration and each field&#39;s <code>getDynamic</code> accessor.</p>\n<p>Flags include <code>Hidden</code>, <code>ReadOnly</code>, <code>Transient</code>, <code>Deprecated</code>, <code>Color</code>, <code>AngleDegrees</code>, <code>AssetRef</code>, <code>DeltaTrack</code> and <code>Normalized</code>. Your editor decides how to present the hints; CyKive does not supply a graphical inspector.</p>\n<h2 id=\"polymorphism\">Polymorphic values<a class=\"heading-anchor\" href=\"#/en/reflection/polymorphism\" aria-label=\"Link to Polymorphic values\">#</a></h2><p>Register derived types through <code>registerDerived&lt;Base, Derived&gt;</code>, <code>registerPolymorphicBinary&lt;Base, Derived&gt;</code> and <code>registerPolymorphicJson&lt;Base, Derived&gt;</code> as appropriate. Pass the registry through serialization options. Persistent identity comes from schema names, not compiler-specific RTTI names.</p>\n",
+      "text": "Register a type # The same TypeSchema<T> used for serialization feeds TypeRegistry . After declaring the schema and constructing an object: cpp Copy auto & registry = cykive :: TypeRegistry :: global ( ) ; const auto & info = registry . registerType < Settings > ( ) ; auto value = cykive :: TypeRegistry :: getField ( info , & settings , \"volume\" ) ; auto status = cykive :: TypeRegistry :: setField ( info , & settings , \"volume\" , cykive :: DynamicValue ( uint64_t ( 75 ) ) ) ; Check the returned result/status. The opaque object pointer must designate a live object of the registered type. Reflection does not make an arbitrary pointer type-safe. Describe editor controls # Chain .category(...) , .tooltip(...) , .range(min, max, step) and .flags(...) onto schema fields. Runtime field metadata includes the permanent ID, name, aliases, value kind, wire type and these presentation hints. info.fields provides field iteration and each field's getDynamic accessor. Flags include Hidden , ReadOnly , Transient , Deprecated , Color , AngleDegrees , AssetRef , DeltaTrack and Normalized . Your editor decides how to present the hints; CyKive does not supply a graphical inspector. Polymorphic values # Register derived types through registerDerived<Base, Derived> , registerPolymorphicBinary<Base, Derived> and registerPolymorphicJson<Base, Derived> as appropriate. Pass the registry through serialization options. Persistent identity comes from schema names, not compiler-specific RTTI names. auto& registry = cykive::TypeRegistry::global(); const auto& info = registry.registerType<Settings>(); auto value = cykive::TypeRegistry::getField(info, &settings, \"volume\"); auto status = cykive::TypeRegistry::setField( info, &settings, \"volume\", cykive::DynamicValue(uint64_t(75)));",
+      "headings": [
+        {
+          "id": "registry",
+          "text": "Register a type",
+          "level": 2
+        },
+        {
+          "id": "metadata",
+          "text": "Describe editor controls",
+          "level": 2
+        },
+        {
+          "id": "polymorphism",
+          "text": "Polymorphic values",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "registry",
+          "start": 18,
+          "end": 650
+        },
+        {
+          "anchor": "metadata",
+          "start": 678,
+          "end": 1180
+        },
+        {
+          "anchor": "polymorphism",
+          "start": 1202,
+          "end": 1493
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "auto& registry = cykive::TypeRegistry::global();\nconst auto& info = registry.registerType<Settings>();\nauto value = cykive::TypeRegistry::getField(info, &settings, \"volume\");\nauto status = cykive::TypeRegistry::setField(\n    info, &settings, \"volume\", cykive::DynamicValue(uint64_t(75)));",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "serialization",
+      "title": "Binary and JSON documents",
+      "description": "Choose a representation, configure decoding and retain wire information.",
+      "section": "Manual",
+      "parent": "overview",
+      "order": 20,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"formats\">Choose a representation<a class=\"heading-anchor\" href=\"#/en/serialization/formats\" aria-label=\"Link to Choose a representation\">#</a></h2><table>\n<thead>\n<tr>\n<th>Need</th>\n<th>Entry point</th>\n<th>Result</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Compact typed persistence</td>\n<td><code>BinaryWriter::writeDocument&lt;T&gt;</code></td>\n<td><code>.cykive</code> bytes</td>\n</tr>\n<tr>\n<td>Human-editable typed data</td>\n<td><code>JsonWriter::writeToString&lt;T&gt;</code></td>\n<td>JSON text with type metadata by default</td>\n</tr>\n<tr>\n<td>Read typed binary / JSON</td>\n<td><code>BinaryReader::readDocument&lt;T&gt;</code> / <code>JsonReader::readFromString&lt;T&gt;</code></td>\n<td><code>Result&lt;T&gt;</code></td>\n</tr>\n<tr>\n<td>Inspect without C++ schemas</td>\n<td><code>DynamicDocument::readFromBytes</code></td>\n<td>A wire-level document tree</td>\n</tr>\n<tr>\n<td>Preserve binary wire information in JSON</td>\n<td><code>convertDynamicBinaryToJson</code></td>\n<td>Structured dynamic JSON, not ordinary application JSON</td>\n</tr>\n</tbody></table>\n<p>Typed helpers <code>convertBinaryToJson&lt;T&gt;</code> and <code>convertJsonToBinary&lt;T&gt;</code> use your schema. Typed JSON maps non-finite floating-point values to <code>null</code>, so it is not a lossless representation of every binary value. The dynamic conversion preserves the wire tree, including type and field metadata.</p>\n<h2 id=\"options\">Configure writing and reading<a class=\"heading-anchor\" href=\"#/en/serialization/options\" aria-label=\"Link to Configure writing and reading\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>WriteOptions write<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">write<span class=\"token punctuation\">.</span>embedSchema <span class=\"token operator\">=</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> bytes <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">BinaryWriter</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">writeDocument</span><span class=\"token punctuation\">(</span>value<span class=\"token punctuation\">,</span> write<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cykive<span class=\"token double-colon punctuation\">::</span>ReadOptions read<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">read<span class=\"token punctuation\">.</span>limits<span class=\"token punctuation\">.</span>maxTotalAllocationBytes <span class=\"token operator\">=</span> <span class=\"token number\">32ULL</span> <span class=\"token operator\">*</span> <span class=\"token number\">1024</span> <span class=\"token operator\">*</span> <span class=\"token number\">1024</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">read<span class=\"token punctuation\">.</span>limits<span class=\"token punctuation\">.</span>maxDepth <span class=\"token operator\">=</span> <span class=\"token number\">32</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\"><span class=\"token keyword\">auto</span> restored <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span>BinaryReader<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">readDocument</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>MyType<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>bytes<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">,</span> read<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Check <code>bytes</code> before the read, and check <code>restored</code> before using its value. Defaults enable deterministic encoding and checksums; embedded schemas are disabled by default. Deterministic encoding sorts map entries and canonicalizes binary NaNs.</p>\n<p><code>ReadLimits</code> defaults to depth 64, 10,000,000 sequence elements, 64 MiB strings and a 256 MiB allocation budget. Choose smaller limits for your application. Decoding limits do not bound file loading performed by your own I/O layer.</p>\n<h2 id=\"extensions\">JSONC and compression<a class=\"heading-anchor\" href=\"#/en/serialization/extensions\" aria-label=\"Link to JSONC and compression\">#</a></h2><p>Set <code>JsonReadOptions::allowComments</code> and <code>allowTrailingCommas</code> explicitly to accept JSONC. Both default to <code>false</code>. <code>.alias(&quot;oldName&quot;)</code> on a schema field accepts a previous JSON name.</p>\n<p>Supply an <code>ICompressionCodec</code> through writing and reading options to use compression. CyKive bundles no LZ4 or Zstd codec. The reader needs the corresponding codec, with a matching codec ID. A checksum detects accidental corruption, not malicious modification; authenticate data separately when your application needs that guarantee.</p>\n",
+      "text": "Choose a representation # Need Entry point Result Compact typed persistence BinaryWriter::writeDocument<T> .cykive bytes Human-editable typed data JsonWriter::writeToString<T> JSON text with type metadata by default Read typed binary / JSON BinaryReader::readDocument<T> / JsonReader::readFromString<T> Result<T> Inspect without C++ schemas DynamicDocument::readFromBytes A wire-level document tree Preserve binary wire information in JSON convertDynamicBinaryToJson Structured dynamic JSON, not ordinary application JSON Typed helpers convertBinaryToJson<T> and convertJsonToBinary<T> use your schema. Typed JSON maps non-finite floating-point values to null , so it is not a lossless representation of every binary value. The dynamic conversion preserves the wire tree, including type and field metadata. Configure writing and reading # cpp Copy cykive :: WriteOptions write ; write . embedSchema = true ; auto bytes = cykive :: BinaryWriter :: writeDocument ( value , write ) ; cykive :: ReadOptions read ; read . limits . maxTotalAllocationBytes = 32ULL * 1024 * 1024 ; read . limits . maxDepth = 32 ; auto restored = cykive :: BinaryReader :: readDocument < MyType > ( bytes . value ( ) , read ) ; Check bytes before the read, and check restored before using its value. Defaults enable deterministic encoding and checksums; embedded schemas are disabled by default. Deterministic encoding sorts map entries and canonicalizes binary NaNs. ReadLimits defaults to depth 64, 10,000,000 sequence elements, 64 MiB strings and a 256 MiB allocation budget. Choose smaller limits for your application. Decoding limits do not bound file loading performed by your own I/O layer. JSONC and compression # Set JsonReadOptions::allowComments and allowTrailingCommas explicitly to accept JSONC. Both default to false . .alias(\"oldName\") on a schema field accepts a previous JSON name. Supply an ICompressionCodec through writing and reading options to use compression. CyKive bundles no LZ4 or Zstd codec. The reader needs the corresponding codec, with a matching codec ID. A checksum detects accidental corruption, not malicious modification; authenticate data separately when your application needs that guarantee. cykive::WriteOptions write; write.embedSchema = true; auto bytes = cykive::BinaryWriter::writeDocument(value, write); cykive::ReadOptions read; read.limits.maxTotalAllocationBytes = 32ULL * 1024 * 1024; read.limits.maxDepth = 32; auto restored = cykive::BinaryReader::readDocument<MyType>(bytes.value(), read);",
+      "headings": [
+        {
+          "id": "formats",
+          "text": "Choose a representation",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Configure writing and reading",
+          "level": 2
+        },
+        {
+          "id": "extensions",
+          "text": "JSONC and compression",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8"
+      ],
+      "searchSections": [
+        {
+          "anchor": "formats",
+          "start": 26,
+          "end": 806
+        },
+        {
+          "anchor": "options",
+          "start": 839,
+          "end": 1672
+        },
+        {
+          "anchor": "extensions",
+          "start": 1697,
+          "end": 2205
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::WriteOptions write;\nwrite.embedSchema = true;\nauto bytes = cykive::BinaryWriter::writeDocument(value, write);\n\ncykive::ReadOptions read;\nread.limits.maxTotalAllocationBytes = 32ULL * 1024 * 1024;\nread.limits.maxDepth = 32;\nauto restored = cykive::BinaryReader::readDocument<MyType>(bytes.value(), read);",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Resolve an error",
+      "description": "Diagnose configuration, format, migration and decoding failures.",
+      "section": "Manual",
+      "parent": "overview",
+      "order": 90,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"errors\">Operation errors<a class=\"heading-anchor\" href=\"#/en/troubleshooting/errors\" aria-label=\"Link to Operation errors\">#</a></h2><p>Start with the returned <code>Status::toString()</code> or <code>Result&lt;T&gt;::status().toString()</code>. Preserve the error code and field path in your application&#39;s diagnostics.</p>\n<table>\n<thead>\n<tr>\n<th>Symptom</th>\n<th>Check and remedy</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>CMake cannot find CyKive</td>\n<td>Install the library and set <code>CMAKE_PREFIX_PATH</code> to the install prefix, not the source or include directory.</td>\n</tr>\n<tr>\n<td><code>InvalidMagic</code> / <code>UnsupportedVersion</code></td>\n<td>Confirm the input is a CyKive document using the expected wire-format version.</td>\n</tr>\n<tr>\n<td><code>ChecksumMismatch</code> / <code>UnexpectedEof</code></td>\n<td>Check the file size, transfer and complete payload; recover an intact original rather than ignoring integrity errors.</td>\n</tr>\n<tr>\n<td><code>TypeMismatch</code></td>\n<td>Match the target schema&#39;s persistent type name to the stored root type.</td>\n</tr>\n<tr>\n<td><code>MigrationNotFound</code></td>\n<td>Supply the registry, register the full version path, and attach historical JSON decoders for JSON input.</td>\n</tr>\n<tr>\n<td><code>MigrationCycleDetected</code> / <code>MigrationGapDetected</code></td>\n<td>Correct the registered conversion chain and rerun <code>validate()</code>.</td>\n</tr>\n<tr>\n<td><code>DepthLimitExceeded</code> / <code>AllocationLimitExceeded</code></td>\n<td>Check the data and application limits; raise only the limit required by legitimate input.</td>\n</tr>\n<tr>\n<td>JSONC is rejected</td>\n<td>Enable comments and trailing commas separately in <code>JsonReadOptions</code>.</td>\n</tr>\n<tr>\n<td>CLI <code>to-bin</code> rejects JSON</td>\n<td>Use the dynamic JSON produced by CLI <code>to-json</code>; ordinary application JSON needs a typed schema workflow.</td>\n</tr>\n<tr>\n<td>Delta fails or reconstructs unexpected values</td>\n<td>Match the type, schema and exact baseline; also check delivery/order in your application.</td>\n</tr>\n</tbody></table>\n<h2 id=\"manual\">Manual navigation<a class=\"heading-anchor\" href=\"#/en/troubleshooting/manual\" aria-label=\"Link to Manual navigation\">#</a></h2><p>Open <code>Documentation.html</code> with its complete <code>DocData/</code> directory. Choose English or French from the language selector. Search by a task or API name; Ctrl+K opens the search dialog. The tree groups child pages under their parent topics.</p>\n<p>If local reading fails after copying the manual, restore the entire generated directory without changing relative paths. A repository&#39;s HTML source viewer is not the manual reader.</p>\n",
+      "text": "Operation errors # Start with the returned Status::toString() or Result<T>::status().toString() . Preserve the error code and field path in your application's diagnostics. Symptom Check and remedy CMake cannot find CyKive Install the library and set CMAKE_PREFIX_PATH to the install prefix, not the source or include directory. InvalidMagic / UnsupportedVersion Confirm the input is a CyKive document using the expected wire-format version. ChecksumMismatch / UnexpectedEof Check the file size, transfer and complete payload; recover an intact original rather than ignoring integrity errors. TypeMismatch Match the target schema's persistent type name to the stored root type. MigrationNotFound Supply the registry, register the full version path, and attach historical JSON decoders for JSON input. MigrationCycleDetected / MigrationGapDetected Correct the registered conversion chain and rerun validate() . DepthLimitExceeded / AllocationLimitExceeded Check the data and application limits; raise only the limit required by legitimate input. JSONC is rejected Enable comments and trailing commas separately in JsonReadOptions . CLI to-bin rejects JSON Use the dynamic JSON produced by CLI to-json ; ordinary application JSON needs a typed schema workflow. Delta fails or reconstructs unexpected values Match the type, schema and exact baseline; also check delivery/order in your application. Manual navigation # Open Documentation.html with its complete DocData/ directory. Choose English or French from the language selector. Search by a task or API name; Ctrl+K opens the search dialog. The tree groups child pages under their parent topics. If local reading fails after copying the manual, restore the entire generated directory without changing relative paths. A repository's HTML source viewer is not the manual reader.",
+      "headings": [
+        {
+          "id": "errors",
+          "text": "Operation errors",
+          "level": 2
+        },
+        {
+          "id": "manual",
+          "text": "Manual navigation",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "errors",
+          "start": 19,
+          "end": 1393
+        },
+        {
+          "anchor": "manual",
+          "start": 1414,
+          "end": 1826
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "versioning",
+      "title": "Evolve a schema",
+      "description": "Preserve field identities, retain unknown data and register explicit migrations.",
+      "section": "Manual",
+      "parent": "serialization",
+      "order": 30,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"identities\">Stable identities<a class=\"heading-anchor\" href=\"#/en/versioning/identities\" aria-label=\"Link to Stable identities\">#</a></h2><p><code>TypeSchema&lt;T&gt;::kTypeName</code> produces the stable 64-bit type ID. Keep it unchanged when renaming a C++ type. Field IDs are nonzero <code>uint16_t</code> values; never reuse an old ID for an unrelated field. Field names can change without changing binary identity; use aliases for previous JSON names.</p>\n<p>For added fields, declare <code>.defaultValue(...)</code>. For removed fields, leave the ID retired. Compatible numeric representations can be promoted on read; use an explicit migration when meanings, structures or units change.</p>\n<h2 id=\"unknown-fields\">Retain unknown fields<a class=\"heading-anchor\" href=\"#/en/versioning/unknown-fields\" aria-label=\"Link to Retain unknown fields\">#</a></h2><p>Add <code>cykive::UnknownFieldsBag unknown;</code> to your object and call <code>s.unknownFields(&amp;MyType::unknown)</code> in its schema. Older code can then preserve unknown binary fields when reading and writing newer documents. Without a bag, accepted unknown fields are skipped rather than retained.</p>\n<h2 id=\"migrations\">Register a chain<a class=\"heading-anchor\" href=\"#/en/versioning/migrations\" aria-label=\"Link to Register a chain\">#</a></h2><p>Historical schema types share one <code>kTypeName</code> and declare different <code>kVersion</code> values. After declaring both schemas:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>MigrationRegistry migrations<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">auto</span> added <span class=\"token operator\">=</span> migrations<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">addMigration</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>SaveV1<span class=\"token punctuation\">,</span> SaveV2<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">    <span class=\"token punctuation\">[</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">const</span> SaveV1<span class=\"token operator\">&amp;</span> old<span class=\"token punctuation\">,</span> SaveV2<span class=\"token operator\">&amp;</span> out<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span> out<span class=\"token punctuation\">.</span>score <span class=\"token operator\">=</span> old<span class=\"token punctuation\">.</span>points<span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>added<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">migrations<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">attachJsonDecoder</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>SaveV1<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>migrations<span class=\"token punctuation\">.</span><span class=\"token function\">validate</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">cykive<span class=\"token double-colon punctuation\">::</span>ReadOptions options<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">options<span class=\"token punctuation\">.</span>migrations <span class=\"token operator\">=</span> <span class=\"token operator\">&amp;</span>migrations<span class=\"token punctuation\">;</span></span></code></pre></div><p>Supply the registry to <code>BinaryReader::readDocument&lt;SaveV2&gt;</code>. For JSON, put the same registry in <code>JsonReadOptions::migrations</code>; attach decoders for historical types used by the chain. Keep the registry alive throughout the read.</p>\n<p>Register each conversion needed to reach the current version. Validation reports migration cycles and gaps; it cannot prove that application conversion code preserves the intended meaning. Keep representative historical data when evolving your application.</p>\n<h2 id=\"self-describing\">Self-describing documents<a class=\"heading-anchor\" href=\"#/en/versioning/self-describing\" aria-label=\"Link to Self-describing documents\">#</a></h2><p><code>WriteOptions::embedSchema = true</code> stores a <code>SchemaTable</code> for inspection through <code>DynamicDocument</code> or the <a href=\"#/en/cli/commands\">CLI</a>. This metadata explains the stored structure; it does not substitute for application migrations.</p>\n",
+      "text": "Stable identities # TypeSchema<T>::kTypeName produces the stable 64-bit type ID. Keep it unchanged when renaming a C++ type. Field IDs are nonzero uint16_t values; never reuse an old ID for an unrelated field. Field names can change without changing binary identity; use aliases for previous JSON names. For added fields, declare .defaultValue(...) . For removed fields, leave the ID retired. Compatible numeric representations can be promoted on read; use an explicit migration when meanings, structures or units change. Retain unknown fields # Add cykive::UnknownFieldsBag unknown; to your object and call s.unknownFields(&MyType::unknown) in its schema. Older code can then preserve unknown binary fields when reading and writing newer documents. Without a bag, accepted unknown fields are skipped rather than retained. Register a chain # Historical schema types share one kTypeName and declare different kVersion values. After declaring both schemas: cpp Copy cykive :: MigrationRegistry migrations ; auto added = migrations . addMigration < SaveV1 , SaveV2 > ( [ ] ( const SaveV1 & old , SaveV2 & out ) { out . score = old . points ; } ) ; if ( ! added ) return 1 ; migrations . attachJsonDecoder < SaveV1 > ( ) ; if ( ! migrations . validate ( ) ) return 2 ; cykive :: ReadOptions options ; options . migrations = & migrations ; Supply the registry to BinaryReader::readDocument<SaveV2> . For JSON, put the same registry in JsonReadOptions::migrations ; attach decoders for historical types used by the chain. Keep the registry alive throughout the read. Register each conversion needed to reach the current version. Validation reports migration cycles and gaps; it cannot prove that application conversion code preserves the intended meaning. Keep representative historical data when evolving your application. Self-describing documents # WriteOptions::embedSchema = true stores a SchemaTable for inspection through DynamicDocument or the CLI . This metadata explains the stored structure; it does not substitute for application migrations. cykive::MigrationRegistry migrations; auto added = migrations.addMigration<SaveV1, SaveV2>( [](const SaveV1& old, SaveV2& out) { out.score = old.points; }); if (!added) return 1; migrations.attachJsonDecoder<SaveV1>(); if (!migrations.validate()) return 2; cykive::ReadOptions options; options.migrations = &migrations;",
+      "headings": [
+        {
+          "id": "identities",
+          "text": "Stable identities",
+          "level": 2
+        },
+        {
+          "id": "unknown-fields",
+          "text": "Retain unknown fields",
+          "level": 2
+        },
+        {
+          "id": "migrations",
+          "text": "Register a chain",
+          "level": 2
+        },
+        {
+          "id": "self-describing",
+          "text": "Self-describing documents",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8"
+      ],
+      "searchSections": [
+        {
+          "anchor": "identities",
+          "start": 20,
+          "end": 521
+        },
+        {
+          "anchor": "unknown-fields",
+          "start": 546,
+          "end": 822
+        },
+        {
+          "anchor": "migrations",
+          "start": 842,
+          "end": 1817
+        },
+        {
+          "anchor": "self-describing",
+          "start": 1846,
+          "end": 2047
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::MigrationRegistry migrations;\nauto added = migrations.addMigration<SaveV1, SaveV2>(\n    [](const SaveV1& old, SaveV2& out) { out.score = old.points; });\nif (!added) return 1;\nmigrations.attachJsonDecoder<SaveV1>();\nif (!migrations.validate()) return 2;\ncykive::ReadOptions options;\noptions.migrations = &migrations;",
+      "assets": [],
+      "links": [
+        "#/en/cli/commands"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "api",
+      "title": "Points d’entrée de l’API publique",
+      "description": "Retrouver les en-têtes publics, les opérations principales et les contrats de résultat.",
+      "section": "Référence",
+      "parent": "overview",
+      "order": 80,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"entry-points\">En-têtes et opérations<a class=\"heading-anchor\" href=\"#/fr/api/entry-points\" aria-label=\"Lien vers En-têtes et opérations\">#</a></h2><p>Utilisez <code>#include &lt;cykive/CyKive.h&gt;</code> pour l&#39;interface complète ou incluez séparément les en-têtes suivants. Tous les noms appartiennent à l&#39;espace <code>cykive</code>. <code>T</code> désigne une valeur prise en charge avec un schéma déclaré lorsque nécessaire.</p>\n<table>\n<thead>\n<tr>\n<th>En-tête sous <code>cykive/</code></th>\n<th>Opération</th>\n<th>Contrat</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>binary/BinaryWriter.h</code></td>\n<td><code>BinaryWriter::writeDocument&lt;T&gt;(const T&amp;, const WriteOptions&amp; = {})</code></td>\n<td><code>Result&lt;std::vector&lt;uint8_t&gt;&gt;</code> ; possède les octets encodés</td>\n</tr>\n<tr>\n<td><code>binary/BinaryReader.h</code></td>\n<td><code>BinaryReader::readDocument&lt;T&gt;(std::span&lt;const uint8_t&gt;, const ReadOptions&amp; = {})</code></td>\n<td><code>Result&lt;T&gt;</code> ; décode avec les limites configurées</td>\n</tr>\n<tr>\n<td><code>json/JsonWriter.h</code></td>\n<td><code>JsonWriter::writeToString&lt;T&gt;(const T&amp;, const JsonWriteOptions&amp; = {})</code></td>\n<td><code>Result&lt;std::string&gt;</code> ; JSON UTF-8</td>\n</tr>\n<tr>\n<td><code>json/JsonReader.h</code></td>\n<td><code>JsonReader::readFromString&lt;T&gt;(std::string_view, const JsonReadOptions&amp; = {})</code></td>\n<td><code>Result&lt;T&gt;</code> ; décodage JSON typé</td>\n</tr>\n<tr>\n<td><code>json/Convert.h</code></td>\n<td><code>convertBinaryToJson&lt;T&gt;</code> / <code>convertJsonToBinary&lt;T&gt;</code></td>\n<td>Conversion typée utilisant <code>TypeSchema&lt;T&gt;</code></td>\n</tr>\n<tr>\n<td><code>json/Convert.h</code></td>\n<td><code>convertDynamicBinaryToJson</code> / <code>convertDynamicJsonToBinary</code></td>\n<td>Conversion conservant la représentation dynamique du format</td>\n</tr>\n<tr>\n<td><code>versioning/DynamicDocument.h</code></td>\n<td><code>DynamicDocument::readFromBytes</code> / <code>writeToBytes</code> / <code>diff</code></td>\n<td>Inspection, encodage et comparaison de documents dynamiques</td>\n</tr>\n<tr>\n<td><code>versioning/MigrationRegistry.h</code></td>\n<td><code>addMigration&lt;FromT, ToT&gt;</code> / <code>validate</code></td>\n<td>Enregistrement des conversions applicatives et contrôle de la chaîne</td>\n</tr>\n<tr>\n<td><code>reflect/TypeRegistry.h</code></td>\n<td><code>registerType&lt;T&gt;</code> / <code>getField</code> / <code>setField</code></td>\n<td>Métadonnées et accès dynamique contrôlé aux champs</td>\n</tr>\n<tr>\n<td><code>bitstream/DeltaCodec.h</code></td>\n<td><code>DeltaCodec::encodeDelta&lt;T&gt;</code> / <code>applyDeltaBytes&lt;T&gt;</code></td>\n<td>Encodage des changements et application à la base correspondante</td>\n</tr>\n</tbody></table>\n<h2 id=\"results\">Résultats et durées de vie<a class=\"heading-anchor\" href=\"#/fr/api/results\" aria-label=\"Lien vers Résultats et durées de vie\">#</a></h2><p>Testez <code>Result&lt;T&gt;</code> ou <code>Status</code> comme un booléen avant d&#39;utiliser un résultat. En cas d&#39;échec, <code>status()</code> expose un <code>ErrorCode</code>, un message et un éventuel chemin de champ. <code>Status::toString()</code> met ces informations en forme.</p>\n<p>Les spans d&#39;entrée et pointeurs d&#39;objets désignent une mémoire appartenant à l&#39;appelant pendant l&#39;opération. Les options contiennent des pointeurs vers des registres, codecs et arènes ; gardez ces objets vivants pendant l&#39;opération et tant qu&#39;une vue renvoyée dépend du stockage de l&#39;arène. Les vecteurs d&#39;octets et chaînes renvoyés possèdent leurs données.</p>\n<p>Cette référence recense les principaux points d&#39;entrée applicatifs. Les en-têtes installés contiennent toutes les surcharges publiques. Consultez les <a href=\"#/fr/serialization/options\">limites et options</a>, les <a href=\"#/fr/versioning/migrations\">migrations</a> et les <a href=\"#/fr/bitstream/packing\">flux de bits</a> pour leur utilisation pratique.</p>\n",
+      "text": "En-têtes et opérations # Utilisez #include <cykive/CyKive.h> pour l'interface complète ou incluez séparément les en-têtes suivants. Tous les noms appartiennent à l'espace cykive . T désigne une valeur prise en charge avec un schéma déclaré lorsque nécessaire. En-tête sous cykive/ Opération Contrat binary/BinaryWriter.h BinaryWriter::writeDocument<T>(const T&, const WriteOptions& = {}) Result<std::vector<uint8_t>> ; possède les octets encodés binary/BinaryReader.h BinaryReader::readDocument<T>(std::span<const uint8_t>, const ReadOptions& = {}) Result<T> ; décode avec les limites configurées json/JsonWriter.h JsonWriter::writeToString<T>(const T&, const JsonWriteOptions& = {}) Result<std::string> ; JSON UTF-8 json/JsonReader.h JsonReader::readFromString<T>(std::string_view, const JsonReadOptions& = {}) Result<T> ; décodage JSON typé json/Convert.h convertBinaryToJson<T> / convertJsonToBinary<T> Conversion typée utilisant TypeSchema<T> json/Convert.h convertDynamicBinaryToJson / convertDynamicJsonToBinary Conversion conservant la représentation dynamique du format versioning/DynamicDocument.h DynamicDocument::readFromBytes / writeToBytes / diff Inspection, encodage et comparaison de documents dynamiques versioning/MigrationRegistry.h addMigration<FromT, ToT> / validate Enregistrement des conversions applicatives et contrôle de la chaîne reflect/TypeRegistry.h registerType<T> / getField / setField Métadonnées et accès dynamique contrôlé aux champs bitstream/DeltaCodec.h DeltaCodec::encodeDelta<T> / applyDeltaBytes<T> Encodage des changements et application à la base correspondante Résultats et durées de vie # Testez Result<T> ou Status comme un booléen avant d'utiliser un résultat. En cas d'échec, status() expose un ErrorCode , un message et un éventuel chemin de champ. Status::toString() met ces informations en forme. Les spans d'entrée et pointeurs d'objets désignent une mémoire appartenant à l'appelant pendant l'opération. Les options contiennent des pointeurs vers des registres, codecs et arènes ; gardez ces objets vivants pendant l'opération et tant qu'une vue renvoyée dépend du stockage de l'arène. Les vecteurs d'octets et chaînes renvoyés possèdent leurs données. Cette référence recense les principaux points d'entrée applicatifs. Les en-têtes installés contiennent toutes les surcharges publiques. Consultez les limites et options , les migrations et les flux de bits pour leur utilisation pratique.",
+      "headings": [
+        {
+          "id": "entry-points",
+          "text": "En-têtes et opérations",
+          "level": 2
+        },
+        {
+          "id": "results",
+          "text": "Résultats et durées de vie",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "entry-points",
+          "start": 25,
+          "end": 1603
+        },
+        {
+          "anchor": "results",
+          "start": 1633,
+          "end": 2442
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/serialization/options",
+        "#/fr/versioning/migrations",
+        "#/fr/bitstream/packing"
+      ],
+      "kind": "guide",
+      "revision": "3dd0534b9a2e"
+    },
+    {
+      "id": "bitstream",
+      "title": "Flux de bits et mises à jour différentielles",
+      "description": "Compacter des valeurs bornées et transmettre les changements par rapport à une base.",
+      "section": "Manuel",
+      "parent": "overview",
+      "order": 50,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"packing\">Compacter une valeur<a class=\"heading-anchor\" href=\"#/fr/bitstream/packing\" aria-label=\"Lien vers Compacter une valeur\">#</a></h2><p><code>BitWriter</code> et <code>BitReader</code> rangent les bits du moins significatif au plus significatif. La lecture doit utiliser les mêmes bornes, nombres de bits et ordre d&#39;opérations que l&#39;écriture.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>BitWriter writer<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">auto</span> packed <span class=\"token operator\">=</span> writer<span class=\"token punctuation\">.</span><span class=\"token function\">writeQuantizedFloat</span><span class=\"token punctuation\">(</span><span class=\"token number\">0.75f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">10</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>packed<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\">cykive<span class=\"token double-colon punctuation\">::</span>BitReader <span class=\"token function\">reader</span><span class=\"token punctuation\">(</span>writer<span class=\"token punctuation\">.</span><span class=\"token function\">buffer</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"><span class=\"token keyword\">float</span> value <span class=\"token operator\">=</span> <span class=\"token number\">0</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">auto</span> unpacked <span class=\"token operator\">=</span> reader<span class=\"token punctuation\">.</span><span class=\"token function\">readQuantizedFloat</span><span class=\"token punctuation\">(</span><span class=\"token number\">0.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">10</span><span class=\"token punctuation\">,</span> value<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>unpacked<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>La quantification échange de la précision contre une taille réduite. Utilisez <code>writeRangedInt</code> pour les entiers bornés et <code>writeUnitQuatSmallestThree</code> pour les quaternions unitaires. Smallest-Three stocke l&#39;indice de la composante omise et trois composantes quantifiées ; les deux extrémités doivent choisir le même nombre de bits par composante. Validez les bornes et normalisez les quaternions dans l&#39;application.</p>\n<h2 id=\"deltas\">Appliquer un delta<a class=\"heading-anchor\" href=\"#/fr/bitstream/deltas\" aria-label=\"Lien vers Appliquer un delta\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token keyword\">auto</span> patch <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">DeltaCodec</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">encodeDelta</span><span class=\"token punctuation\">(</span>baseline<span class=\"token punctuation\">,</span> current<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>patch<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> restored <span class=\"token operator\">=</span> baseline<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\"><span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">DeltaCodec</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">applyDeltaBytes</span><span class=\"token punctuation\">(</span>restored<span class=\"token punctuation\">,</span> patch<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-2-L5\" data-line=\"5\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Gardez la même base et le même schéma des deux côtés. Les deltas vérifient le type et le schéma, puis encodent récursivement les champs modifiés, les masques d&#39;éléments des petites séquences et les suppressions/insertions des maps. Le delta complet contient un encadrement même sans changement ; un objet inchangé n&#39;occupe donc pas systématiquement un seul bit dans le flux.</p>\n<p>Ce mécanisme peut servir aux surcharges de prefabs, aux entrées d&#39;annulation et aux snapshots réseau. Les identifiants des bases, le transport, l&#39;ordre des paquets et la résolution des conflits relèvent de l&#39;application. Un delta n&#39;est ni une migration de schéma ni un correctif applicable à n&#39;importe quel objet.</p>\n",
+      "text": "Compacter une valeur # BitWriter et BitReader rangent les bits du moins significatif au plus significatif. La lecture doit utiliser les mêmes bornes, nombres de bits et ordre d'opérations que l'écriture. cpp Copier cykive :: BitWriter writer ; auto packed = writer . writeQuantizedFloat ( 0.75f , 0.0f , 1.0f , 10 ) ; if ( ! packed ) return 1 ; cykive :: BitReader reader ( writer . buffer ( ) ) ; float value = 0 ; auto unpacked = reader . readQuantizedFloat ( 0.0f , 1.0f , 10 , value ) ; if ( ! unpacked ) return 2 ; La quantification échange de la précision contre une taille réduite. Utilisez writeRangedInt pour les entiers bornés et writeUnitQuatSmallestThree pour les quaternions unitaires. Smallest-Three stocke l'indice de la composante omise et trois composantes quantifiées ; les deux extrémités doivent choisir le même nombre de bits par composante. Validez les bornes et normalisez les quaternions dans l'application. Appliquer un delta # cpp Copier auto patch = cykive :: DeltaCodec :: encodeDelta ( baseline , current ) ; if ( ! patch ) return 1 ; auto restored = baseline ; auto status = cykive :: DeltaCodec :: applyDeltaBytes ( restored , patch . value ( ) ) ; if ( ! status ) return 2 ; Gardez la même base et le même schéma des deux côtés. Les deltas vérifient le type et le schéma, puis encodent récursivement les champs modifiés, les masques d'éléments des petites séquences et les suppressions/insertions des maps. Le delta complet contient un encadrement même sans changement ; un objet inchangé n'occupe donc pas systématiquement un seul bit dans le flux. Ce mécanisme peut servir aux surcharges de prefabs, aux entrées d'annulation et aux snapshots réseau. Les identifiants des bases, le transport, l'ordre des paquets et la résolution des conflits relèvent de l'application. Un delta n'est ni une migration de schéma ni un correctif applicable à n'importe quel objet. cykive::BitWriter writer; auto packed = writer.writeQuantizedFloat(0.75f, 0.0f, 1.0f, 10); if (!packed) return 1; cykive::BitReader reader(writer.buffer()); float value = 0; auto unpacked = reader.readQuantizedFloat(0.0f, 1.0f, 10, value); if (!unpacked) return 2; auto patch = cykive::DeltaCodec::encodeDelta(baseline, current); if (!patch) return 1; auto restored = baseline; auto status = cykive::DeltaCodec::applyDeltaBytes(restored, patch.value()); if (!status) return 2;",
+      "headings": [
+        {
+          "id": "packing",
+          "text": "Compacter une valeur",
+          "level": 2
+        },
+        {
+          "id": "deltas",
+          "text": "Appliquer un delta",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-2-L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "packing",
+          "start": 23,
+          "end": 931
+        },
+        {
+          "anchor": "deltas",
+          "start": 953,
+          "end": 1895
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::BitWriter writer;\nauto packed = writer.writeQuantizedFloat(0.75f, 0.0f, 1.0f, 10);\nif (!packed) return 1;\ncykive::BitReader reader(writer.buffer());\nfloat value = 0;\nauto unpacked = reader.readQuantizedFloat(0.0f, 1.0f, 10, value);\nif (!unpacked) return 2;\nauto patch = cykive::DeltaCodec::encodeDelta(baseline, current);\nif (!patch) return 1;\nauto restored = baseline;\nauto status = cykive::DeltaCodec::applyDeltaBytes(restored, patch.value());\nif (!status) return 2;",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "b70d6f1ae1ce"
+    },
+    {
+      "id": "cli",
+      "title": "Inspecter et convertir des fichiers",
+      "description": "Utiliser cykive_cli pour l’inspection, la conversion, la validation et la comparaison sémantique.",
+      "section": "Manuel",
+      "parent": "serialization",
+      "order": 60,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"commands\">Commandes<a class=\"heading-anchor\" href=\"#/fr/cli/commands\" aria-label=\"Lien vers Commandes\">#</a></h2><p>Compilez avec <code>CYKIVE_BUILD_CLI=ON</code>. Pour la compilation Ninja décrite, l&#39;exécutable est <code>build/release/cykive_cli</code> ; ajoutez <code>.exe</code> sous Windows. Remplacez les noms suivants par ceux de vos documents.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive_cli inspect save.cykive</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cykive_cli validate save.cykive</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cykive_cli to-json save.cykive save.json</span><span class=\"code-line\" id=\"L4\" data-line=\"4\">cykive_cli to-bin save.json restored.cykive</span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cykive_cli <span class=\"token function\">diff</span> save.cykive restored.cykive</span></code></pre></div><p><code>inspect</code> affiche un résumé du document. <code>validate</code> analyse le document dynamique et contrôle les données encodées. <code>to-json</code> écrit sur la sortie standard si le chemin de sortie est omis. <code>to-bin</code> attend la représentation JSON dynamique de CyKive, par exemple la sortie de <code>to-json</code>, et non un fichier JSON de configuration quelconque.</p>\n<h2 id=\"names\">Noms lisibles<a class=\"heading-anchor\" href=\"#/fr/cli/names\" aria-label=\"Lien vers Noms lisibles\">#</a></h2><p>Activez <code>WriteOptions::embedSchema = true</code> dans l&#39;application productrice pour conserver les noms des champs et les métadonnées du schéma lors de l&#39;inspection. Sans ces métadonnées, les champs dynamiques peuvent apparaître sous des noms numériques comme <code>#1</code>.</p>\n<h2 id=\"exit-codes\">Codes de retour et fichiers<a class=\"heading-anchor\" href=\"#/fr/cli/exit-codes\" aria-label=\"Lien vers Codes de retour et fichiers\">#</a></h2><table>\n<thead>\n<tr>\n<th>Commande</th>\n<th>Code</th>\n<th>Signification</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Opération réussie</td>\n<td><code>0</code></td>\n<td>Opération terminée ; <code>diff</code> n&#39;a trouvé aucune différence</td>\n</tr>\n<tr>\n<td><code>validate</code></td>\n<td><code>1</code></td>\n<td>La validation du document a échoué</td>\n</tr>\n<tr>\n<td><code>diff</code></td>\n<td><code>1</code></td>\n<td>Des différences sémantiques ont été trouvées et affichées</td>\n</tr>\n<tr>\n<td>Usage incorrect ou autre erreur</td>\n<td><code>2</code></td>\n<td>Consulter le message sur stderr</td>\n</tr>\n</tbody></table>\n<p>Les fichiers de sortie existants sont tronqués. Choisissez une destination distincte pour conserver l&#39;original. La CLI charge entièrement l&#39;entrée avant le décodage ; les limites du décodage ne bornent pas cette allocation initiale. Pour un parcours applicatif borné, vérifiez la taille du fichier avant son chargement.</p>\n",
+      "text": "Commandes # Compilez avec CYKIVE_BUILD_CLI=ON . Pour la compilation Ninja décrite, l'exécutable est build/release/cykive_cli ; ajoutez .exe sous Windows. Remplacez les noms suivants par ceux de vos documents. sh Copier cykive_cli inspect save.cykive cykive_cli validate save.cykive cykive_cli to-json save.cykive save.json cykive_cli to-bin save.json restored.cykive cykive_cli diff save.cykive restored.cykive inspect affiche un résumé du document. validate analyse le document dynamique et contrôle les données encodées. to-json écrit sur la sortie standard si le chemin de sortie est omis. to-bin attend la représentation JSON dynamique de CyKive, par exemple la sortie de to-json , et non un fichier JSON de configuration quelconque. Noms lisibles # Activez WriteOptions::embedSchema = true dans l'application productrice pour conserver les noms des champs et les métadonnées du schéma lors de l'inspection. Sans ces métadonnées, les champs dynamiques peuvent apparaître sous des noms numériques comme #1 . Codes de retour et fichiers # Commande Code Signification Opération réussie 0 Opération terminée ; diff n'a trouvé aucune différence validate 1 La validation du document a échoué diff 1 Des différences sémantiques ont été trouvées et affichées Usage incorrect ou autre erreur 2 Consulter le message sur stderr Les fichiers de sortie existants sont tronqués. Choisissez une destination distincte pour conserver l'original. La CLI charge entièrement l'entrée avant le décodage ; les limites du décodage ne bornent pas cette allocation initiale. Pour un parcours applicatif borné, vérifiez la taille du fichier avant son chargement. cykive_cli inspect save.cykive cykive_cli validate save.cykive cykive_cli to-json save.cykive save.json cykive_cli to-bin save.json restored.cykive cykive_cli diff save.cykive restored.cykive",
+      "headings": [
+        {
+          "id": "commands",
+          "text": "Commandes",
+          "level": 2
+        },
+        {
+          "id": "names",
+          "text": "Noms lisibles",
+          "level": 2
+        },
+        {
+          "id": "exit-codes",
+          "text": "Codes de retour et fichiers",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "commands",
+          "start": 12,
+          "end": 737
+        },
+        {
+          "anchor": "names",
+          "start": 754,
+          "end": 1010
+        },
+        {
+          "anchor": "exit-codes",
+          "start": 1041,
+          "end": 1640
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cykive_cli inspect save.cykive\ncykive_cli validate save.cykive\ncykive_cli to-json save.cykive save.json\ncykive_cli to-bin save.json restored.cykive\ncykive_cli diff save.cykive restored.cykive",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "e15df659f1b9"
+    },
+    {
+      "id": "format",
+      "title": "Référence du format binaire",
+      "description": "Comprendre l’en-tête, les indicateurs et les types binaires de la version 1.",
+      "section": "Référence",
+      "parent": "serialization",
+      "order": 70,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"header\">En-tête fixe<a class=\"heading-anchor\" href=\"#/fr/format/header\" aria-label=\"Lien vers En-tête fixe\">#</a></h2><p>Tous les entiers de taille fixe utilisent l&#39;ordre little-endian. L&#39;en-tête occupe exactement 40 octets.</p>\n<table>\n<thead>\n<tr>\n<th>Décalage</th>\n<th>Taille</th>\n<th>Champ</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>0</td>\n<td>8</td>\n<td>Signature : <code>C Y K I V E 00 01</code></td>\n</tr>\n<tr>\n<td>8</td>\n<td>4</td>\n<td>Indicateurs de l&#39;en-tête</td>\n</tr>\n<tr>\n<td>12</td>\n<td>4</td>\n<td>Version du schéma racine</td>\n</tr>\n<tr>\n<td>16</td>\n<td>8</td>\n<td>Identifiant du type racine</td>\n</tr>\n<tr>\n<td>24</td>\n<td>8</td>\n<td>Taille de la charge utile en octets</td>\n</tr>\n<tr>\n<td>32</td>\n<td>8</td>\n<td>Checksum XXH64 de la charge utile si activé</td>\n</tr>\n</tbody></table>\n<p>Les indicateurs sont <code>EmbeddedSchema=1</code>, <code>CompressedBlocks=2</code>, <code>Deterministic=4</code> et <code>HasChecksum=8</code>. Les blocs compressés contiennent un identifiant de codec, la taille décompressée et les octets compressés. Un schéma embarqué précède la structure racine dans le corps décompressé.</p>\n<h2 id=\"wire-types\">Types binaires<a class=\"heading-anchor\" href=\"#/fr/format/wire-types\" aria-label=\"Lien vers Types binaires\">#</a></h2><table>\n<thead>\n<tr>\n<th>ID</th>\n<th>Type</th>\n<th>Encodage</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>0</td>\n<td>VarIntUnsigned</td>\n<td>LEB128 non signé, au plus 10 octets</td>\n</tr>\n<tr>\n<td>1</td>\n<td>VarIntSigned</td>\n<td>ZigZag puis LEB128</td>\n</tr>\n<tr>\n<td>2 / 3</td>\n<td>Fixed32 / Fixed64</td>\n<td>4 / 8 octets little-endian</td>\n</tr>\n<tr>\n<td>4</td>\n<td>Bytes</td>\n<td>Longueur en octets VarUInt, puis données</td>\n</tr>\n<tr>\n<td>5</td>\n<td>Struct</td>\n<td>Taille en octets, version du schéma, nombre de champs et champs</td>\n</tr>\n<tr>\n<td>6</td>\n<td>Sequence</td>\n<td>Taille en octets, nombre, type binaire des éléments et éléments</td>\n</tr>\n<tr>\n<td>7</td>\n<td>BulkPodArray</td>\n<td>Catégorie numérique, nombre et données little-endian contiguës</td>\n</tr>\n<tr>\n<td>8</td>\n<td>Map</td>\n<td>Taille en octets, nombre, types binaires des clés/valeurs et entrées</td>\n</tr>\n<tr>\n<td>9</td>\n<td>Optional</td>\n<td>Octet de présence, puis type binaire interne et valeur si présente</td>\n</tr>\n<tr>\n<td>10</td>\n<td>Variant</td>\n<td>Taille en octets, identifiant du type concret, type binaire interne et valeur</td>\n</tr>\n<tr>\n<td>11</td>\n<td>Null</td>\n<td>Aucune donnée</td>\n</tr>\n</tbody></table>\n<p>Chaque champ d&#39;une structure commence par un identifiant sur 16 bits et un type binaire sur 8 bits. Les encadrements en octets permettent de borner la lecture et d&#39;ignorer les valeurs inconnues. Préférez les lecteurs publics aux manipulations manuelles du format, et consultez les <a href=\"#/fr/versioning/identities\">règles d&#39;identité des schémas</a> si vous implémentez un autre producteur.</p>\n",
+      "text": "En-tête fixe # Tous les entiers de taille fixe utilisent l'ordre little-endian. L'en-tête occupe exactement 40 octets. Décalage Taille Champ 0 8 Signature : C Y K I V E 00 01 8 4 Indicateurs de l'en-tête 12 4 Version du schéma racine 16 8 Identifiant du type racine 24 8 Taille de la charge utile en octets 32 8 Checksum XXH64 de la charge utile si activé Les indicateurs sont EmbeddedSchema=1 , CompressedBlocks=2 , Deterministic=4 et HasChecksum=8 . Les blocs compressés contiennent un identifiant de codec, la taille décompressée et les octets compressés. Un schéma embarqué précède la structure racine dans le corps décompressé. Types binaires # ID Type Encodage 0 VarIntUnsigned LEB128 non signé, au plus 10 octets 1 VarIntSigned ZigZag puis LEB128 2 / 3 Fixed32 / Fixed64 4 / 8 octets little-endian 4 Bytes Longueur en octets VarUInt, puis données 5 Struct Taille en octets, version du schéma, nombre de champs et champs 6 Sequence Taille en octets, nombre, type binaire des éléments et éléments 7 BulkPodArray Catégorie numérique, nombre et données little-endian contiguës 8 Map Taille en octets, nombre, types binaires des clés/valeurs et entrées 9 Optional Octet de présence, puis type binaire interne et valeur si présente 10 Variant Taille en octets, identifiant du type concret, type binaire interne et valeur 11 Null Aucune donnée Chaque champ d'une structure commence par un identifiant sur 16 bits et un type binaire sur 8 bits. Les encadrements en octets permettent de borner la lecture et d'ignorer les valeurs inconnues. Préférez les lecteurs publics aux manipulations manuelles du format, et consultez les règles d'identité des schémas si vous implémentez un autre producteur.",
+      "headings": [
+        {
+          "id": "header",
+          "text": "En-tête fixe",
+          "level": 2
+        },
+        {
+          "id": "wire-types",
+          "text": "Types binaires",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "header",
+          "start": 15,
+          "end": 632
+        },
+        {
+          "anchor": "wire-types",
+          "start": 650,
+          "end": 1695
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/versioning/identities"
+      ],
+      "kind": "guide",
+      "revision": "381e0f6ce7e4"
+    },
+    {
+      "id": "overview",
+      "title": "CyKive",
+      "description": "Choisir un parcours pour la persistance, l’inspection ou les mises à jour différentielles.",
+      "section": "Manuel",
+      "order": 0,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"workflows\">Un schéma, plusieurs usages<a class=\"heading-anchor\" href=\"#/fr/overview/workflows\" aria-label=\"Lien vers Un schéma, plusieurs usages\">#</a></h2><p>CyKive 0.1.0 est une bibliothèque C++20 autonome pour les développeurs de systèmes de sauvegarde, de configurations éditables, d&#39;outils de ressources ou de synchronisation d&#39;état. Déclarez une seule fois un <code>TypeSchema&lt;T&gt;</code> stable, puis exploitez ses identifiants de champs et métadonnées dans votre application.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"Données pilotées par le schéma\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 490 242\" width=\"490\" height=\"242\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 111L260 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M210 111L260 191\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"80\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"115\">TypeSchema&lt;T&gt;</tspan></text><rect x=\"260\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"365\" y=\"35\">Binaire / JSON</tspan></text><rect x=\"260\" y=\"160\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"365\" y=\"195\">Réflexion / Delta</tspan></text></svg><figcaption>Données pilotées par le schéma</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Lire l’explication du schéma</summary><p>Le schéma d’un type alimente la persistance et les outils à l’exécution.</p><p>Éléments: TypeSchema&lt;T&gt; · Binaire / JSON · Réflexion / Delta</p><ol><li>TypeSchema&lt;T&gt; → Binaire / JSON</li><li>TypeSchema&lt;T&gt; → Réflexion / Delta</li></ol></details></figure><h2 id=\"start\">Pour commencer<a class=\"heading-anchor\" href=\"#/fr/overview/start\" aria-label=\"Lien vers Pour commencer\">#</a></h2><ul>\n<li><a href=\"#/fr/quickstart/example\">Intégrer et sérialiser une valeur</a>.</li>\n<li><a href=\"#/fr/serialization/formats\">Choisir le binaire, JSON ou la conversion dynamique</a>.</li>\n<li><a href=\"#/fr/versioning/identities\">Faire évoluer les données persistantes</a>.</li>\n<li><a href=\"#/fr/reflection/registry\">Inspecter les champs à l&#39;exécution</a>.</li>\n<li><a href=\"#/fr/bitstream/deltas\">Encoder les snapshots et leurs changements</a>.</li>\n<li><a href=\"#/fr/cli/commands\">Utiliser l&#39;outil en ligne de commande</a>.</li>\n<li><a href=\"#/fr/api/entry-points\">Consulter les points d&#39;entrée publics</a> ou <a href=\"#/fr/troubleshooting/errors\">résoudre une erreur</a>.</li>\n</ul>\n<h2 id=\"versions\">Versions et responsabilités<a class=\"heading-anchor\" href=\"#/fr/overview/versions\" aria-label=\"Lien vers Versions et responsabilités\">#</a></h2><p>La version de la bibliothèque, la version <strong>1</strong> du format binaire et les versions des schémas applicatifs sont indépendantes. Gardez stables le nom du type et les identifiants des champs persistants. Les migrations explicites fournissent les conversions propres à l&#39;application ; la compatibilité n&#39;est pas automatique pour tout changement structurel.</p>\n<p>CyKive n&#39;impose aucune bibliothèque externe. La compression est un codec optionnel fourni par l&#39;application. Le lecteur documentaire séparé utilise CyDoc <strong>0.2.0</strong>. CyKive et CyDoc conservent leurs notices MIT respectives.</p>\n",
+      "text": "Un schéma, plusieurs usages # CyKive 0.1.0 est une bibliothèque C++20 autonome pour les développeurs de systèmes de sauvegarde, de configurations éditables, d'outils de ressources ou de synchronisation d'état. Déclarez une seule fois un TypeSchema<T> stable, puis exploitez ses identifiants de champs et métadonnées dans votre application. TypeSchema<T> Binaire / JSON Réflexion / Delta Données pilotées par le schéma Lire l’explication du schéma Le schéma d’un type alimente la persistance et les outils à l’exécution. Éléments: TypeSchema<T> · Binaire / JSON · Réflexion / Delta TypeSchema<T> → Binaire / JSON TypeSchema<T> → Réflexion / Delta Pour commencer # Intégrer et sérialiser une valeur . Choisir le binaire, JSON ou la conversion dynamique . Faire évoluer les données persistantes . Inspecter les champs à l'exécution . Encoder les snapshots et leurs changements . Utiliser l'outil en ligne de commande . Consulter les points d'entrée publics ou résoudre une erreur . Versions et responsabilités # La version de la bibliothèque, la version 1 du format binaire et les versions des schémas applicatifs sont indépendantes. Gardez stables le nom du type et les identifiants des champs persistants. Les migrations explicites fournissent les conversions propres à l'application ; la compatibilité n'est pas automatique pour tout changement structurel. CyKive n'impose aucune bibliothèque externe. La compression est un codec optionnel fourni par l'application. Le lecteur documentaire séparé utilise CyDoc 0.2.0 . CyKive et CyDoc conservent leurs notices MIT respectives.",
+      "headings": [
+        {
+          "id": "workflows",
+          "text": "Un schéma, plusieurs usages",
+          "level": 2
+        },
+        {
+          "id": "start",
+          "text": "Pour commencer",
+          "level": 2
+        },
+        {
+          "id": "versions",
+          "text": "Versions et responsabilités",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "workflows",
+          "start": 30,
+          "end": 645
+        },
+        {
+          "anchor": "start",
+          "start": 663,
+          "end": 978
+        },
+        {
+          "anchor": "versions",
+          "start": 1009,
+          "end": 1576
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/quickstart/example",
+        "#/fr/serialization/formats",
+        "#/fr/versioning/identities",
+        "#/fr/reflection/registry",
+        "#/fr/bitstream/deltas",
+        "#/fr/cli/commands",
+        "#/fr/api/entry-points",
+        "#/fr/troubleshooting/errors"
+      ],
+      "kind": "guide",
+      "revision": "e8004ff798aa"
+    },
+    {
+      "id": "quickstart",
+      "title": "Intégrer et sauvegarder une valeur",
+      "description": "Compiler CyKive, lier une application et effectuer un aller-retour binaire.",
+      "section": "Manuel",
+      "parent": "overview",
+      "order": 10,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"cmake\">Compiler et lier<a class=\"heading-anchor\" href=\"#/fr/quickstart/cmake\" aria-label=\"Lien vers Compiler et lier\">#</a></h2><p>Utilisez un compilateur C++20, CMake 3.24+ et Ninja. Sous Windows, ouvrez un terminal développeur Visual Studio x64. Depuis la racine du dépôt :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build/release <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYKIVE_BUILD_EXAMPLES</span><span class=\"token operator\">=</span>ON <span class=\"token parameter variable\">-DCYKIVE_BUILD_CLI</span><span class=\"token operator\">=</span>ON</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build/release</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cmake <span class=\"token parameter variable\">--install</span> build/release <span class=\"token parameter variable\">--prefix</span> build/install</span></code></pre></div><p>Dans votre application, faites pointer <code>CMAKE_PREFIX_PATH</code> vers ce préfixe d&#39;installation et utilisez :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\"><span class=\"token keyword\">find_package</span><span class=\"token punctuation\">(</span>CyKive CONFIG REQUIRED<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\"><span class=\"token keyword\">add_executable</span><span class=\"token punctuation\">(</span>my_app main.cpp<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">CyKive::CyKive</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CyKive::CyKive</code> regroupe Core, Json et BitStream. Vous pouvez lier séparément <code>CyKive::Core</code>, <code>CyKive::Json</code> ou <code>CyKive::BitStream</code> ; Json et BitStream dépendent de Core.</p>\n<h2 id=\"example\">Un programme complet<a class=\"heading-anchor\" href=\"#/fr/quickstart/example\" aria-label=\"Lien vers Un programme complet\">#</a></h2><p>Enregistrez ce code dans le <code>main.cpp</code> de votre application. L&#39;identifiant de champ <code>1</code> et le nom de type <code>demo.Settings</code> deviennent des identités persistantes.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cykive/CyKive.h></span></span></span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\"> </span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\"><span class=\"token keyword\">struct</span> <span class=\"token class-name\">Settings</span> <span class=\"token punctuation\">{</span> <span class=\"token keyword\">uint32_t</span> volume <span class=\"token operator\">=</span> <span class=\"token number\">50</span><span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"code-3-L5\" data-line=\"5\"><span class=\"token keyword\">namespace</span> cykive <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L6\" data-line=\"6\"><span class=\"token keyword\">template</span> <span class=\"token operator\">&lt;</span><span class=\"token operator\">></span> <span class=\"token keyword\">struct</span> <span class=\"token class-name\">TypeSchema</span><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L7\" data-line=\"7\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">constexpr</span> std<span class=\"token double-colon punctuation\">::</span>string_view kTypeName <span class=\"token operator\">=</span> <span class=\"token string\">\"demo.Settings\"</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L8\" data-line=\"8\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">constexpr</span> SchemaVersion kVersion <span class=\"token operator\">=</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L9\" data-line=\"9\">    <span class=\"token keyword\">static</span> <span class=\"token keyword\">void</span> <span class=\"token function\">describe</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> s<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L10\" data-line=\"10\">        s<span class=\"token punctuation\">.</span><span class=\"token keyword\">template</span> <span class=\"token generic-function\"><span class=\"token function\">field</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span><span class=\"token number\">1</span><span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>Settings<span class=\"token double-colon punctuation\">::</span>volume<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L11\" data-line=\"11\">            <span class=\"token punctuation\">.</span><span class=\"token function\">defaultValue</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">uint32_t</span><span class=\"token punctuation\">(</span><span class=\"token number\">50</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L12\" data-line=\"12\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"code-3-L13\" data-line=\"13\"><span class=\"token punctuation\">}</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L14\" data-line=\"14\"><span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"code-3-L15\" data-line=\"15\"> </span><span class=\"code-line\" id=\"code-3-L16\" data-line=\"16\"><span class=\"token keyword\">int</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"code-3-L17\" data-line=\"17\">    <span class=\"token keyword\">auto</span> bytes <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">BinaryWriter</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">writeDocument</span><span class=\"token punctuation\">(</span>Settings<span class=\"token punctuation\">{</span><span class=\"token number\">75</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L18\" data-line=\"18\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>bytes<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L19\" data-line=\"19\">    <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span>BinaryReader<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">readDocument</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>bytes<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L20\" data-line=\"20\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L21\" data-line=\"21\">    <span class=\"token keyword\">return</span> loaded<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span>volume <span class=\"token operator\">==</span> <span class=\"token number\">75</span> <span class=\"token operator\">?</span> <span class=\"token number\">0</span> <span class=\"token operator\">:</span> <span class=\"token number\">3</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"code-3-L22\" data-line=\"22\"><span class=\"token punctuation\">}</span></span></code></pre></div><p>Le programme renvoie <code>0</code> après avoir récupéré <code>75</code>. L&#39;écriture produit des octets en mémoire ; votre application choisit leur stockage ou leur transport. <code>Result&lt;T&gt;::status().toString()</code> fournit un message d&#39;erreur lorsqu&#39;une opération échoue.</p>\n<h2 id=\"next\">Pour continuer<a class=\"heading-anchor\" href=\"#/fr/quickstart/next\" aria-label=\"Lien vers Pour continuer\">#</a></h2><p>L&#39;exemple <code>BasicSerialization</code> du dépôt ajoute des chaînes, des vecteurs numériques et une sortie JSON. Consultez les <a href=\"#/fr/serialization/options\">options de sérialisation</a> avant de choisir une représentation persistante, puis l&#39;<a href=\"#/fr/versioning/identities\">évolution des schémas</a> avant de modifier les types sauvegardés.</p>\n",
+      "text": "Compiler et lier # Utilisez un compilateur C++20, CMake 3.24+ et Ninja. Sous Windows, ouvrez un terminal développeur Visual Studio x64. Depuis la racine du dépôt : sh Copier cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYKIVE_BUILD_EXAMPLES = ON -DCYKIVE_BUILD_CLI = ON cmake --build build/release cmake --install build/release --prefix build/install Dans votre application, faites pointer CMAKE_PREFIX_PATH vers ce préfixe d'installation et utilisez : cmake Copier find_package ( CyKive CONFIG REQUIRED ) add_executable ( my_app main.cpp ) target_link_libraries ( my_app PRIVATE CyKive::CyKive ) CyKive::CyKive regroupe Core, Json et BitStream. Vous pouvez lier séparément CyKive::Core , CyKive::Json ou CyKive::BitStream ; Json et BitStream dépendent de Core. Un programme complet # Enregistrez ce code dans le main.cpp de votre application. L'identifiant de champ 1 et le nom de type demo.Settings deviennent des identités persistantes. cpp Copier # include <cykive/CyKive.h> struct Settings { uint32_t volume = 50 ; } ; namespace cykive { template < > struct TypeSchema < Settings > { static constexpr std :: string_view kTypeName = \"demo.Settings\" ; static constexpr SchemaVersion kVersion = 1 ; static void describe ( auto & s ) { s . template field < 1 > ( \"volume\" , & Settings :: volume ) . defaultValue ( uint32_t ( 50 ) ) ; } } ; } int main ( ) { auto bytes = cykive :: BinaryWriter :: writeDocument ( Settings { 75 } ) ; if ( ! bytes ) return 1 ; auto loaded = cykive :: BinaryReader :: readDocument < Settings > ( bytes . value ( ) ) ; if ( ! loaded ) return 2 ; return loaded . value ( ) . volume == 75 ? 0 : 3 ; } Le programme renvoie 0 après avoir récupéré 75 . L'écriture produit des octets en mémoire ; votre application choisit leur stockage ou leur transport. Result<T>::status().toString() fournit un message d'erreur lorsqu'une opération échoue. Pour continuer # L'exemple BasicSerialization du dépôt ajoute des chaînes, des vecteurs numériques et une sortie JSON. Consultez les options de sérialisation avant de choisir une représentation persistante, puis l' évolution des schémas avant de modifier les types sauvegardés. cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_EXAMPLES=ON -DCYKIVE_BUILD_CLI=ON cmake --build build/release cmake --install build/release --prefix build/install find_package(CyKive CONFIG REQUIRED) add_executable(my_app main.cpp) target_link_libraries(my_app PRIVATE CyKive::CyKive) #include <cykive/CyKive.h> struct Settings { uint32_t volume = 50; }; namespace cykive { template <> struct TypeSchema<Settings> { static constexpr std::string_view kTypeName = \"demo.Settings\"; static constexpr SchemaVersion kVersion = 1; static void describe(auto& s) { s.template field<1>(\"volume\", &Settings::volume) .defaultValue(uint32_t(50)); } }; } int main() { auto bytes = cykive::BinaryWriter::writeDocument(Settings{75}); if (!bytes) return 1; auto loaded = cykive::BinaryReader::readDocument<Settings>(bytes.value()); if (!loaded) return 2; return loaded.value().volume == 75 ? 0 : 3; }",
+      "headings": [
+        {
+          "id": "cmake",
+          "text": "Compiler et lier",
+          "level": 2
+        },
+        {
+          "id": "example",
+          "text": "Un programme complet",
+          "level": 2
+        },
+        {
+          "id": "next",
+          "text": "Pour continuer",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-3-L4",
+        "code-3-L5",
+        "code-3-L6",
+        "code-3-L7",
+        "code-3-L8",
+        "code-3-L9",
+        "code-3-L10",
+        "code-3-L11",
+        "code-3-L12",
+        "code-3-L13",
+        "code-3-L14",
+        "code-3-L15",
+        "code-3-L16",
+        "code-3-L17",
+        "code-3-L18",
+        "code-3-L19",
+        "code-3-L20",
+        "code-3-L21",
+        "code-3-L22"
+      ],
+      "searchSections": [
+        {
+          "anchor": "cmake",
+          "start": 19,
+          "end": 784
+        },
+        {
+          "anchor": "example",
+          "start": 808,
+          "end": 1890
+        },
+        {
+          "anchor": "next",
+          "start": 1908,
+          "end": 2168
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake",
+        "cpp"
+      ],
+      "code": "cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_EXAMPLES=ON -DCYKIVE_BUILD_CLI=ON\ncmake --build build/release\ncmake --install build/release --prefix build/install\nfind_package(CyKive CONFIG REQUIRED)\nadd_executable(my_app main.cpp)\ntarget_link_libraries(my_app PRIVATE CyKive::CyKive)\n#include <cykive/CyKive.h>\n\nstruct Settings { uint32_t volume = 50; };\n\nnamespace cykive {\ntemplate <> struct TypeSchema<Settings> {\n    static constexpr std::string_view kTypeName = \"demo.Settings\";\n    static constexpr SchemaVersion kVersion = 1;\n    static void describe(auto& s) {\n        s.template field<1>(\"volume\", &Settings::volume)\n            .defaultValue(uint32_t(50));\n    }\n};\n}\n\nint main() {\n    auto bytes = cykive::BinaryWriter::writeDocument(Settings{75});\n    if (!bytes) return 1;\n    auto loaded = cykive::BinaryReader::readDocument<Settings>(bytes.value());\n    if (!loaded) return 2;\n    return loaded.value().volume == 75 ? 0 : 3;\n}",
+      "assets": [],
+      "links": [
+        "#/fr/serialization/options",
+        "#/fr/versioning/identities"
+      ],
+      "kind": "guide",
+      "revision": "83dc14a13aa9"
+    },
+    {
+      "id": "reflection",
+      "title": "Inspecter les champs à l’exécution",
+      "description": "Exploiter les métadonnées des schémas dans les éditeurs et outils.",
+      "section": "Manuel",
+      "parent": "overview",
+      "order": 40,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"registry\">Enregistrer un type<a class=\"heading-anchor\" href=\"#/fr/reflection/registry\" aria-label=\"Lien vers Enregistrer un type\">#</a></h2><p>Le même <code>TypeSchema&lt;T&gt;</code> qui sert à la sérialisation alimente <code>TypeRegistry</code>. Après déclaration du schéma et construction de l&#39;objet :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> registry <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">global</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span><span class=\"token operator\">&amp;</span> info <span class=\"token operator\">=</span> registry<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">registerType</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>Settings<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> value <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">getField</span><span class=\"token punctuation\">(</span>info<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>settings<span class=\"token punctuation\">,</span> <span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">TypeRegistry</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">setField</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">    info<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>settings<span class=\"token punctuation\">,</span> <span class=\"token string\">\"volume\"</span><span class=\"token punctuation\">,</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">DynamicValue</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">uint64_t</span><span class=\"token punctuation\">(</span><span class=\"token number\">75</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Vérifiez le résultat et le statut renvoyés. Le pointeur opaque doit désigner un objet vivant du type enregistré. La réflexion ne rend pas un pointeur arbitraire sûr du point de vue du typage.</p>\n<h2 id=\"metadata\">Décrire les contrôles d&#39;édition<a class=\"heading-anchor\" href=\"#/fr/reflection/metadata\" aria-label=\"Lien vers Décrire les contrôles d&#39;édition\">#</a></h2><p>Chaînez <code>.category(...)</code>, <code>.tooltip(...)</code>, <code>.range(min, max, step)</code> et <code>.flags(...)</code> sur les champs du schéma. Les métadonnées dynamiques regroupent l&#39;identifiant permanent, le nom, les alias, la catégorie de valeur, le type binaire et ces indications de présentation. <code>info.fields</code> permet de parcourir les champs et leur accesseur <code>getDynamic</code>.</p>\n<p>Les indicateurs incluent <code>Hidden</code>, <code>ReadOnly</code>, <code>Transient</code>, <code>Deprecated</code>, <code>Color</code>, <code>AngleDegrees</code>, <code>AssetRef</code>, <code>DeltaTrack</code> et <code>Normalized</code>. Votre éditeur décide de la présentation de ces indications ; CyKive ne fournit pas d&#39;inspecteur graphique.</p>\n<h2 id=\"polymorphism\">Valeurs polymorphes<a class=\"heading-anchor\" href=\"#/fr/reflection/polymorphism\" aria-label=\"Lien vers Valeurs polymorphes\">#</a></h2><p>Enregistrez les types dérivés via <code>registerDerived&lt;Base, Derived&gt;</code>, <code>registerPolymorphicBinary&lt;Base, Derived&gt;</code> et <code>registerPolymorphicJson&lt;Base, Derived&gt;</code> selon les besoins. Fournissez le registre dans les options de sérialisation. L&#39;identité persistante provient des noms des schémas, pas des noms RTTI propres aux compilateurs.</p>\n",
+      "text": "Enregistrer un type # Le même TypeSchema<T> qui sert à la sérialisation alimente TypeRegistry . Après déclaration du schéma et construction de l'objet : cpp Copier auto & registry = cykive :: TypeRegistry :: global ( ) ; const auto & info = registry . registerType < Settings > ( ) ; auto value = cykive :: TypeRegistry :: getField ( info , & settings , \"volume\" ) ; auto status = cykive :: TypeRegistry :: setField ( info , & settings , \"volume\" , cykive :: DynamicValue ( uint64_t ( 75 ) ) ) ; Vérifiez le résultat et le statut renvoyés. Le pointeur opaque doit désigner un objet vivant du type enregistré. La réflexion ne rend pas un pointeur arbitraire sûr du point de vue du typage. Décrire les contrôles d'édition # Chaînez .category(...) , .tooltip(...) , .range(min, max, step) et .flags(...) sur les champs du schéma. Les métadonnées dynamiques regroupent l'identifiant permanent, le nom, les alias, la catégorie de valeur, le type binaire et ces indications de présentation. info.fields permet de parcourir les champs et leur accesseur getDynamic . Les indicateurs incluent Hidden , ReadOnly , Transient , Deprecated , Color , AngleDegrees , AssetRef , DeltaTrack et Normalized . Votre éditeur décide de la présentation de ces indications ; CyKive ne fournit pas d'inspecteur graphique. Valeurs polymorphes # Enregistrez les types dérivés via registerDerived<Base, Derived> , registerPolymorphicBinary<Base, Derived> et registerPolymorphicJson<Base, Derived> selon les besoins. Fournissez le registre dans les options de sérialisation. L'identité persistante provient des noms des schémas, pas des noms RTTI propres aux compilateurs. auto& registry = cykive::TypeRegistry::global(); const auto& info = registry.registerType<Settings>(); auto value = cykive::TypeRegistry::getField(info, &settings, \"volume\"); auto status = cykive::TypeRegistry::setField( info, &settings, \"volume\", cykive::DynamicValue(uint64_t(75)));",
+      "headings": [
+        {
+          "id": "registry",
+          "text": "Enregistrer un type",
+          "level": 2
+        },
+        {
+          "id": "metadata",
+          "text": "Décrire les contrôles d'édition",
+          "level": 2
+        },
+        {
+          "id": "polymorphism",
+          "text": "Valeurs polymorphes",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "searchSections": [
+        {
+          "anchor": "registry",
+          "start": 22,
+          "end": 687
+        },
+        {
+          "anchor": "metadata",
+          "start": 722,
+          "end": 1296
+        },
+        {
+          "anchor": "polymorphism",
+          "start": 1319,
+          "end": 1643
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "auto& registry = cykive::TypeRegistry::global();\nconst auto& info = registry.registerType<Settings>();\nauto value = cykive::TypeRegistry::getField(info, &settings, \"volume\");\nauto status = cykive::TypeRegistry::setField(\n    info, &settings, \"volume\", cykive::DynamicValue(uint64_t(75)));",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "c7f68f94fed4"
+    },
+    {
+      "id": "serialization",
+      "title": "Documents binaires et JSON",
+      "description": "Choisir une représentation, configurer le décodage et préserver les informations du format.",
+      "section": "Manuel",
+      "parent": "overview",
+      "order": 20,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"formats\">Choisir une représentation<a class=\"heading-anchor\" href=\"#/fr/serialization/formats\" aria-label=\"Lien vers Choisir une représentation\">#</a></h2><table>\n<thead>\n<tr>\n<th>Besoin</th>\n<th>Point d&#39;entrée</th>\n<th>Résultat</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Persistance typée compacte</td>\n<td><code>BinaryWriter::writeDocument&lt;T&gt;</code></td>\n<td>Octets <code>.cykive</code></td>\n</tr>\n<tr>\n<td>Données typées éditables</td>\n<td><code>JsonWriter::writeToString&lt;T&gt;</code></td>\n<td>Texte JSON avec métadonnées de type par défaut</td>\n</tr>\n<tr>\n<td>Lecture typée binaire / JSON</td>\n<td><code>BinaryReader::readDocument&lt;T&gt;</code> / <code>JsonReader::readFromString&lt;T&gt;</code></td>\n<td><code>Result&lt;T&gt;</code></td>\n</tr>\n<tr>\n<td>Inspection sans schémas C++</td>\n<td><code>DynamicDocument::readFromBytes</code></td>\n<td>Arbre représentant le format binaire</td>\n</tr>\n<tr>\n<td>Préservation du format binaire en JSON</td>\n<td><code>convertDynamicBinaryToJson</code></td>\n<td>JSON dynamique structuré, distinct du JSON applicatif ordinaire</td>\n</tr>\n</tbody></table>\n<p>Les fonctions typées <code>convertBinaryToJson&lt;T&gt;</code> et <code>convertJsonToBinary&lt;T&gt;</code> utilisent votre schéma. Le JSON typé transforme les flottants non finis en <code>null</code> ; il ne représente donc pas sans perte toutes les valeurs binaires. La conversion dynamique préserve l&#39;arbre du format, y compris les métadonnées des types et des champs.</p>\n<h2 id=\"options\">Configurer l&#39;écriture et la lecture<a class=\"heading-anchor\" href=\"#/fr/serialization/options\" aria-label=\"Lien vers Configurer l&#39;écriture et la lecture\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>WriteOptions write<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">write<span class=\"token punctuation\">.</span>embedSchema <span class=\"token operator\">=</span> <span class=\"token boolean\">true</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token keyword\">auto</span> bytes <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">BinaryWriter</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">writeDocument</span><span class=\"token punctuation\">(</span>value<span class=\"token punctuation\">,</span> write<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cykive<span class=\"token double-colon punctuation\">::</span>ReadOptions read<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">read<span class=\"token punctuation\">.</span>limits<span class=\"token punctuation\">.</span>maxTotalAllocationBytes <span class=\"token operator\">=</span> <span class=\"token number\">32ULL</span> <span class=\"token operator\">*</span> <span class=\"token number\">1024</span> <span class=\"token operator\">*</span> <span class=\"token number\">1024</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">read<span class=\"token punctuation\">.</span>limits<span class=\"token punctuation\">.</span>maxDepth <span class=\"token operator\">=</span> <span class=\"token number\">32</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\"><span class=\"token keyword\">auto</span> restored <span class=\"token operator\">=</span> cykive<span class=\"token double-colon punctuation\">::</span>BinaryReader<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">readDocument</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>MyType<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>bytes<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">,</span> read<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Vérifiez <code>bytes</code> avant la lecture, puis <code>restored</code> avant d&#39;utiliser sa valeur. Par défaut, l&#39;encodage déterministe et les checksums sont actifs ; les schémas embarqués sont désactivés. L&#39;encodage déterministe trie les entrées des maps et normalise les NaN binaires.</p>\n<p>Les valeurs par défaut de <code>ReadLimits</code> sont une profondeur de 64, 10 000 000 éléments de séquence, 64 Mio par chaîne et un budget d&#39;allocation de 256 Mio. Choisissez des limites inférieures adaptées à votre application. Les limites du décodage ne bornent pas le chargement des fichiers effectué par votre couche d&#39;entrées/sorties.</p>\n<h2 id=\"extensions\">JSONC et compression<a class=\"heading-anchor\" href=\"#/fr/serialization/extensions\" aria-label=\"Lien vers JSONC et compression\">#</a></h2><p>Activez explicitement <code>JsonReadOptions::allowComments</code> et <code>allowTrailingCommas</code> pour accepter JSONC. Les deux valent <code>false</code> par défaut. <code>.alias(&quot;oldName&quot;)</code> sur un champ de schéma accepte un ancien nom JSON.</p>\n<p>Fournissez un <code>ICompressionCodec</code> dans les options d&#39;écriture et de lecture pour compresser les données. CyKive ne livre aucun codec LZ4 ou Zstd. La lecture nécessite le codec correspondant, avec le même identifiant. Un checksum détecte les corruptions accidentelles, pas les modifications malveillantes ; authentifiez séparément les données si votre application en a besoin.</p>\n",
+      "text": "Choisir une représentation # Besoin Point d'entrée Résultat Persistance typée compacte BinaryWriter::writeDocument<T> Octets .cykive Données typées éditables JsonWriter::writeToString<T> Texte JSON avec métadonnées de type par défaut Lecture typée binaire / JSON BinaryReader::readDocument<T> / JsonReader::readFromString<T> Result<T> Inspection sans schémas C++ DynamicDocument::readFromBytes Arbre représentant le format binaire Préservation du format binaire en JSON convertDynamicBinaryToJson JSON dynamique structuré, distinct du JSON applicatif ordinaire Les fonctions typées convertBinaryToJson<T> et convertJsonToBinary<T> utilisent votre schéma. Le JSON typé transforme les flottants non finis en null ; il ne représente donc pas sans perte toutes les valeurs binaires. La conversion dynamique préserve l'arbre du format, y compris les métadonnées des types et des champs. Configurer l'écriture et la lecture # cpp Copier cykive :: WriteOptions write ; write . embedSchema = true ; auto bytes = cykive :: BinaryWriter :: writeDocument ( value , write ) ; cykive :: ReadOptions read ; read . limits . maxTotalAllocationBytes = 32ULL * 1024 * 1024 ; read . limits . maxDepth = 32 ; auto restored = cykive :: BinaryReader :: readDocument < MyType > ( bytes . value ( ) , read ) ; Vérifiez bytes avant la lecture, puis restored avant d'utiliser sa valeur. Par défaut, l'encodage déterministe et les checksums sont actifs ; les schémas embarqués sont désactivés. L'encodage déterministe trie les entrées des maps et normalise les NaN binaires. Les valeurs par défaut de ReadLimits sont une profondeur de 64, 10 000 000 éléments de séquence, 64 Mio par chaîne et un budget d'allocation de 256 Mio. Choisissez des limites inférieures adaptées à votre application. Les limites du décodage ne bornent pas le chargement des fichiers effectué par votre couche d'entrées/sorties. JSONC et compression # Activez explicitement JsonReadOptions::allowComments et allowTrailingCommas pour accepter JSONC. Les deux valent false par défaut. .alias(\"oldName\") sur un champ de schéma accepte un ancien nom JSON. Fournissez un ICompressionCodec dans les options d'écriture et de lecture pour compresser les données. CyKive ne livre aucun codec LZ4 ou Zstd. La lecture nécessite le codec correspondant, avec le même identifiant. Un checksum détecte les corruptions accidentelles, pas les modifications malveillantes ; authentifiez séparément les données si votre application en a besoin. cykive::WriteOptions write; write.embedSchema = true; auto bytes = cykive::BinaryWriter::writeDocument(value, write); cykive::ReadOptions read; read.limits.maxTotalAllocationBytes = 32ULL * 1024 * 1024; read.limits.maxDepth = 32; auto restored = cykive::BinaryReader::readDocument<MyType>(bytes.value(), read);",
+      "headings": [
+        {
+          "id": "formats",
+          "text": "Choisir une représentation",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Configurer l'écriture et la lecture",
+          "level": 2
+        },
+        {
+          "id": "extensions",
+          "text": "JSONC et compression",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8"
+      ],
+      "searchSections": [
+        {
+          "anchor": "formats",
+          "start": 29,
+          "end": 881
+        },
+        {
+          "anchor": "options",
+          "start": 920,
+          "end": 1876
+        },
+        {
+          "anchor": "extensions",
+          "start": 1900,
+          "end": 2473
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::WriteOptions write;\nwrite.embedSchema = true;\nauto bytes = cykive::BinaryWriter::writeDocument(value, write);\n\ncykive::ReadOptions read;\nread.limits.maxTotalAllocationBytes = 32ULL * 1024 * 1024;\nread.limits.maxDepth = 32;\nauto restored = cykive::BinaryReader::readDocument<MyType>(bytes.value(), read);",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "b632f1d68daf"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Résoudre une erreur",
+      "description": "Diagnostiquer les échecs de configuration, de format, de migration et de décodage.",
+      "section": "Manuel",
+      "parent": "overview",
+      "order": 90,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"errors\">Erreurs des opérations<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/errors\" aria-label=\"Lien vers Erreurs des opérations\">#</a></h2><p>Commencez par <code>Status::toString()</code> ou <code>Result&lt;T&gt;::status().toString()</code>. Préservez le code d&#39;erreur et le chemin du champ dans les diagnostics de votre application.</p>\n<table>\n<thead>\n<tr>\n<th>Symptôme</th>\n<th>Vérification et solution</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>CMake ne trouve pas CyKive</td>\n<td>Installez la bibliothèque et faites pointer <code>CMAKE_PREFIX_PATH</code> vers le préfixe d&#39;installation, pas vers les sources ou les en-têtes.</td>\n</tr>\n<tr>\n<td><code>InvalidMagic</code> / <code>UnsupportedVersion</code></td>\n<td>Confirmez que l&#39;entrée est un document CyKive utilisant la version attendue du format.</td>\n</tr>\n<tr>\n<td><code>ChecksumMismatch</code> / <code>UnexpectedEof</code></td>\n<td>Contrôlez la taille, le transfert et la présence de toute la charge utile ; récupérez un original intact au lieu d&#39;ignorer les erreurs d&#39;intégrité.</td>\n</tr>\n<tr>\n<td><code>TypeMismatch</code></td>\n<td>Faites correspondre le nom persistant du schéma cible au type racine stocké.</td>\n</tr>\n<tr>\n<td><code>MigrationNotFound</code></td>\n<td>Fournissez le registre, enregistrez le chemin complet des versions et attachez les décodeurs historiques pour une entrée JSON.</td>\n</tr>\n<tr>\n<td><code>MigrationCycleDetected</code> / <code>MigrationGapDetected</code></td>\n<td>Corrigez la chaîne de conversions enregistrée et relancez <code>validate()</code>.</td>\n</tr>\n<tr>\n<td><code>DepthLimitExceeded</code> / <code>AllocationLimitExceeded</code></td>\n<td>Vérifiez les données et les limites applicatives ; n&#39;augmentez que la limite nécessaire à une entrée légitime.</td>\n</tr>\n<tr>\n<td>JSONC refusé</td>\n<td>Activez séparément les commentaires et les virgules finales dans <code>JsonReadOptions</code>.</td>\n</tr>\n<tr>\n<td>La CLI <code>to-bin</code> refuse le JSON</td>\n<td>Utilisez le JSON dynamique produit par <code>to-json</code> ; le JSON applicatif ordinaire demande un parcours avec schéma typé.</td>\n</tr>\n<tr>\n<td>Échec du delta ou valeurs reconstruites inattendues</td>\n<td>Vérifiez le type, le schéma et la base exacte, puis le transport et l&#39;ordre dans votre application.</td>\n</tr>\n</tbody></table>\n<h2 id=\"manual\">Navigation dans le manuel<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/manual\" aria-label=\"Lien vers Navigation dans le manuel\">#</a></h2><p>Ouvrez <code>Documentation.html</code> avec son dossier <code>DocData/</code> complet. Choisissez l&#39;anglais ou le français dans le sélecteur de langue. Recherchez une tâche ou un nom d&#39;API ; Ctrl+K ouvre la recherche. L&#39;arbre regroupe les pages enfants sous leurs rubriques parentes.</p>\n<p>Si la lecture locale échoue après copie, rétablissez tout le dossier généré sans modifier les chemins relatifs. L&#39;affichage du code HTML par le dépôt n&#39;est pas le lecteur du manuel.</p>\n",
+      "text": "Erreurs des opérations # Commencez par Status::toString() ou Result<T>::status().toString() . Préservez le code d'erreur et le chemin du champ dans les diagnostics de votre application. Symptôme Vérification et solution CMake ne trouve pas CyKive Installez la bibliothèque et faites pointer CMAKE_PREFIX_PATH vers le préfixe d'installation, pas vers les sources ou les en-têtes. InvalidMagic / UnsupportedVersion Confirmez que l'entrée est un document CyKive utilisant la version attendue du format. ChecksumMismatch / UnexpectedEof Contrôlez la taille, le transfert et la présence de toute la charge utile ; récupérez un original intact au lieu d'ignorer les erreurs d'intégrité. TypeMismatch Faites correspondre le nom persistant du schéma cible au type racine stocké. MigrationNotFound Fournissez le registre, enregistrez le chemin complet des versions et attachez les décodeurs historiques pour une entrée JSON. MigrationCycleDetected / MigrationGapDetected Corrigez la chaîne de conversions enregistrée et relancez validate() . DepthLimitExceeded / AllocationLimitExceeded Vérifiez les données et les limites applicatives ; n'augmentez que la limite nécessaire à une entrée légitime. JSONC refusé Activez séparément les commentaires et les virgules finales dans JsonReadOptions . La CLI to-bin refuse le JSON Utilisez le JSON dynamique produit par to-json ; le JSON applicatif ordinaire demande un parcours avec schéma typé. Échec du delta ou valeurs reconstruites inattendues Vérifiez le type, le schéma et la base exacte, puis le transport et l'ordre dans votre application. Navigation dans le manuel # Ouvrez Documentation.html avec son dossier DocData/ complet. Choisissez l'anglais ou le français dans le sélecteur de langue. Recherchez une tâche ou un nom d'API ; Ctrl+K ouvre la recherche. L'arbre regroupe les pages enfants sous leurs rubriques parentes. Si la lecture locale échoue après copie, rétablissez tout le dossier généré sans modifier les chemins relatifs. L'affichage du code HTML par le dépôt n'est pas le lecteur du manuel.",
+      "headings": [
+        {
+          "id": "errors",
+          "text": "Erreurs des opérations",
+          "level": 2
+        },
+        {
+          "id": "manual",
+          "text": "Navigation dans le manuel",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "errors",
+          "start": 25,
+          "end": 1581
+        },
+        {
+          "anchor": "manual",
+          "start": 1610,
+          "end": 2049
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "dfd1fdab7d8d"
+    },
+    {
+      "id": "versioning",
+      "title": "Faire évoluer un schéma",
+      "description": "Préserver les identités des champs, conserver les données inconnues et enregistrer des migrations.",
+      "section": "Manuel",
+      "parent": "serialization",
+      "order": 30,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"identities\">Identités stables<a class=\"heading-anchor\" href=\"#/fr/versioning/identities\" aria-label=\"Lien vers Identités stables\">#</a></h2><p><code>TypeSchema&lt;T&gt;::kTypeName</code> produit l&#39;identifiant de type stable sur 64 bits. Gardez-le inchangé lorsque vous renommez un type C++. Les identifiants de champs sont des <code>uint16_t</code> non nuls ; ne réutilisez jamais un ancien identifiant pour un champ sans rapport. Les noms peuvent changer sans modifier l&#39;identité binaire ; utilisez des alias pour les anciens noms JSON.</p>\n<p>Pour un champ ajouté, déclarez <code>.defaultValue(...)</code>. Pour un champ retiré, réservez définitivement son ancien identifiant. Les représentations numériques compatibles peuvent être promues à la lecture ; utilisez une migration explicite lorsque la signification, la structure ou les unités changent.</p>\n<h2 id=\"unknown-fields\">Conserver les champs inconnus<a class=\"heading-anchor\" href=\"#/fr/versioning/unknown-fields\" aria-label=\"Lien vers Conserver les champs inconnus\">#</a></h2><p>Ajoutez <code>cykive::UnknownFieldsBag unknown;</code> à l&#39;objet et appelez <code>s.unknownFields(&amp;MyType::unknown)</code> dans son schéma. Un ancien code peut ainsi préserver les champs binaires inconnus lorsqu&#39;il lit et réécrit des documents plus récents. Sans ce conteneur, les champs inconnus acceptés sont ignorés au lieu d&#39;être conservés.</p>\n<h2 id=\"migrations\">Enregistrer une chaîne<a class=\"heading-anchor\" href=\"#/fr/versioning/migrations\" aria-label=\"Lien vers Enregistrer une chaîne\">#</a></h2><p>Les types historiques partagent un <code>kTypeName</code> et déclarent des <code>kVersion</code> différents. Après déclaration des deux schémas :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cykive<span class=\"token double-colon punctuation\">::</span>MigrationRegistry migrations<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token keyword\">auto</span> added <span class=\"token operator\">=</span> migrations<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">addMigration</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>SaveV1<span class=\"token punctuation\">,</span> SaveV2<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">    <span class=\"token punctuation\">[</span><span class=\"token punctuation\">]</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">const</span> SaveV1<span class=\"token operator\">&amp;</span> old<span class=\"token punctuation\">,</span> SaveV2<span class=\"token operator\">&amp;</span> out<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span> out<span class=\"token punctuation\">.</span>score <span class=\"token operator\">=</span> old<span class=\"token punctuation\">.</span>points<span class=\"token punctuation\">;</span> <span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>added<span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\">migrations<span class=\"token punctuation\">.</span><span class=\"token generic-function\"><span class=\"token function\">attachJsonDecoder</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span>SaveV1<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>migrations<span class=\"token punctuation\">.</span><span class=\"token function\">validate</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> <span class=\"token number\">2</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">cykive<span class=\"token double-colon punctuation\">::</span>ReadOptions options<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">options<span class=\"token punctuation\">.</span>migrations <span class=\"token operator\">=</span> <span class=\"token operator\">&amp;</span>migrations<span class=\"token punctuation\">;</span></span></code></pre></div><p>Fournissez le registre à <code>BinaryReader::readDocument&lt;SaveV2&gt;</code>. Pour JSON, placez le même registre dans <code>JsonReadOptions::migrations</code> ; attachez les décodeurs des types historiques utilisés par la chaîne. Gardez le registre vivant pendant toute la lecture.</p>\n<p>Enregistrez chaque conversion nécessaire pour atteindre la version courante. La validation signale les cycles et les trous de migration ; elle ne peut pas prouver que le code applicatif préserve la signification des données. Conservez des données historiques représentatives lorsque votre application évolue.</p>\n<h2 id=\"self-describing\">Documents auto-descriptifs<a class=\"heading-anchor\" href=\"#/fr/versioning/self-describing\" aria-label=\"Lien vers Documents auto-descriptifs\">#</a></h2><p><code>WriteOptions::embedSchema = true</code> stocke une <code>SchemaTable</code> pour l&#39;inspection via <code>DynamicDocument</code> ou la <a href=\"#/fr/cli/commands\">CLI</a>. Ces métadonnées décrivent la structure stockée ; elles ne remplacent pas les migrations applicatives.</p>\n",
+      "text": "Identités stables # TypeSchema<T>::kTypeName produit l'identifiant de type stable sur 64 bits. Gardez-le inchangé lorsque vous renommez un type C++. Les identifiants de champs sont des uint16_t non nuls ; ne réutilisez jamais un ancien identifiant pour un champ sans rapport. Les noms peuvent changer sans modifier l'identité binaire ; utilisez des alias pour les anciens noms JSON. Pour un champ ajouté, déclarez .defaultValue(...) . Pour un champ retiré, réservez définitivement son ancien identifiant. Les représentations numériques compatibles peuvent être promues à la lecture ; utilisez une migration explicite lorsque la signification, la structure ou les unités changent. Conserver les champs inconnus # Ajoutez cykive::UnknownFieldsBag unknown; à l'objet et appelez s.unknownFields(&MyType::unknown) dans son schéma. Un ancien code peut ainsi préserver les champs binaires inconnus lorsqu'il lit et réécrit des documents plus récents. Sans ce conteneur, les champs inconnus acceptés sont ignorés au lieu d'être conservés. Enregistrer une chaîne # Les types historiques partagent un kTypeName et déclarent des kVersion différents. Après déclaration des deux schémas : cpp Copier cykive :: MigrationRegistry migrations ; auto added = migrations . addMigration < SaveV1 , SaveV2 > ( [ ] ( const SaveV1 & old , SaveV2 & out ) { out . score = old . points ; } ) ; if ( ! added ) return 1 ; migrations . attachJsonDecoder < SaveV1 > ( ) ; if ( ! migrations . validate ( ) ) return 2 ; cykive :: ReadOptions options ; options . migrations = & migrations ; Fournissez le registre à BinaryReader::readDocument<SaveV2> . Pour JSON, placez le même registre dans JsonReadOptions::migrations ; attachez les décodeurs des types historiques utilisés par la chaîne. Gardez le registre vivant pendant toute la lecture. Enregistrez chaque conversion nécessaire pour atteindre la version courante. La validation signale les cycles et les trous de migration ; elle ne peut pas prouver que le code applicatif préserve la signification des données. Conservez des données historiques représentatives lorsque votre application évolue. Documents auto-descriptifs # WriteOptions::embedSchema = true stocke une SchemaTable pour l'inspection via DynamicDocument ou la CLI . Ces métadonnées décrivent la structure stockée ; elles ne remplacent pas les migrations applicatives. cykive::MigrationRegistry migrations; auto added = migrations.addMigration<SaveV1, SaveV2>( [](const SaveV1& old, SaveV2& out) { out.score = old.points; }); if (!added) return 1; migrations.attachJsonDecoder<SaveV1>(); if (!migrations.validate()) return 2; cykive::ReadOptions options; options.migrations = &migrations;",
+      "headings": [
+        {
+          "id": "identities",
+          "text": "Identités stables",
+          "level": 2
+        },
+        {
+          "id": "unknown-fields",
+          "text": "Conserver les champs inconnus",
+          "level": 2
+        },
+        {
+          "id": "migrations",
+          "text": "Enregistrer une chaîne",
+          "level": 2
+        },
+        {
+          "id": "self-describing",
+          "text": "Documents auto-descriptifs",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8"
+      ],
+      "searchSections": [
+        {
+          "anchor": "identities",
+          "start": 20,
+          "end": 679
+        },
+        {
+          "anchor": "unknown-fields",
+          "start": 712,
+          "end": 1030
+        },
+        {
+          "anchor": "migrations",
+          "start": 1056,
+          "end": 2119
+        },
+        {
+          "anchor": "self-describing",
+          "start": 2149,
+          "end": 2356
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "cykive::MigrationRegistry migrations;\nauto added = migrations.addMigration<SaveV1, SaveV2>(\n    [](const SaveV1& old, SaveV2& out) { out.score = old.points; });\nif (!added) return 1;\nmigrations.attachJsonDecoder<SaveV1>();\nif (!migrations.validate()) return 2;\ncykive::ReadOptions options;\noptions.migrations = &migrations;",
+      "assets": [],
+      "links": [
+        "#/fr/cli/commands"
+      ],
+      "kind": "guide",
+      "revision": "572ea36e8da4"
+    }
+  ]
+}
