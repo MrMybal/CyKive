@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "dependencies": [],
+  "notes": "CyKive core, JSON, BitStream, and CLI have zero mandatory external dependencies (pure C++20 STL)."
+}
