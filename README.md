@@ -45,7 +45,7 @@ The [bilingual manual](Documentation/Documentation.html#/en/overview) covers int
 
 ## Installation
 
-Use a C++20 compiler, **CMake 3.24+** and Ninja. On Windows, run the commands in an x64 Visual Studio developer terminal. The repository includes CI configurations for Windows/MSVC, Linux/GCC and macOS/Clang, and an Android build helper; these are not prebuilt platform downloads.
+Use a C++20 compiler, **CMake 3.24+** and Ninja. On Windows, run the commands in an x64 Visual Studio developer terminal. The repository includes CMake presets and an Android build helper for local source builds; these are not prebuilt platform downloads.
 
 ```sh
 git clone https://github.com/MrMybal/CyKive.git
