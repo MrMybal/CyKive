@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -28,6 +30,21 @@
 
 namespace cykive {
 
+// Concrete TypeId written in front of a non-polymorphic smart-pointer payload whose pointee has
+// no stable TypeId (e.g. an enum without EnumSchema). kInvalidTypeId (0) is reserved for "null",
+// so writing 0 here would make a non-null pointer read back as null.
+inline constexpr TypeId kAnonymousPointeeTypeId = typeIdFromName("cykive.anonymous");
+
+// Single-pass binary encoder.
+//
+// Everything is written straight into one growing buffer: length-prefixed blocks (struct bodies,
+// sequences, maps, variants, pointers) reserve a 1-byte length that is patched in place when the
+// block closes (and widened with a single memmove only for blocks of 128 bytes or more). Field
+// bookkeeping lives in reusable member vectors, so a writer that is reused (see
+// writeDocumentTo) performs no heap allocation once its buffers have grown.
+//
+// Error paths are built lazily: on failure each enclosing field/index prepends its segment to
+// Status::path while unwinding, so the success path never touches strings.
 class BinaryWriter {
 public:
     explicit BinaryWriter(WriteOptions options = {}) : options_(options) {}
@@ -51,16 +68,26 @@ public:
     void reset() {
         buf_.clear();
         status_ = Status::ok();
-        path_.clear();
+        fieldStack_.clear();
+        depth_ = 0;
+    }
+
+    void reserve(size_t bytes) {
+        buf_.reserve(bytes);
     }
 
     void writeRawBytes(const void* data, size_t size) {
         if (size == 0) {
             return;
         }
-        const size_t oldSize = buf_.size();
-        buf_.resize(oldSize + size);
-        bulkCopyBytes(buf_.data() + oldSize, data, size);
+        if (size >= kBulkThreshold) {
+            // Leave headroom so closing the enclosing blocks does not force another full copy.
+            const size_t needed = buf_.size() + size;
+            if (buf_.capacity() < needed) {
+                buf_.reserve(needed + needed / 8 + 64);
+            }
+        }
+        std::memcpy(appendUninit(size), data, size);
     }
 
     void writeU8(uint8_t v) {
@@ -68,29 +95,29 @@ public:
     }
 
     void writeLe16(uint16_t v) {
-        uint8_t tmp[2];
-        storeLe16(tmp, v);
-        buf_.insert(buf_.end(), tmp, tmp + 2);
+        storeLe16(appendUninit(2), v);
     }
 
     void writeLe32(uint32_t v) {
-        uint8_t tmp[4];
-        storeLe32(tmp, v);
-        buf_.insert(buf_.end(), tmp, tmp + 4);
+        storeLe32(appendUninit(4), v);
     }
 
     void writeLe64(uint64_t v) {
-        uint8_t tmp[8];
-        storeLe64(tmp, v);
-        buf_.insert(buf_.end(), tmp, tmp + 8);
+        storeLe64(appendUninit(8), v);
     }
 
     void writeVarUIntValue(uint64_t v) {
-        writeVarUInt(buf_, v);
+        if (v < 0x80ULL) {
+            buf_.push_back(static_cast<uint8_t>(v));
+            return;
+        }
+        uint8_t tmp[10];
+        const size_t n = encodeVarUInt(tmp, v);
+        std::memcpy(appendUninit(n), tmp, n);
     }
 
     void writeVarSIntValue(int64_t v) {
-        writeVarSInt(buf_, v);
+        writeVarUIntValue(zigzagEncode(v));
     }
 
     void setError(Status st) {
@@ -102,22 +129,207 @@ public:
     // Write any supported value payload (without FieldId/WireType prefix).
     template <typename T>
     Status writeValue(const T& value) {
+        if (status_.isOk()) {
+            put(value);
+        }
+        return status_;
+    }
+
+    template <HasTypeSchema T>
+    Status writeStruct(const T& obj) {
+        if (status_.isOk()) {
+            putStruct(obj);
+        }
+        return status_;
+    }
+
+    // Encode a complete framed .cykive document into `out` (its previous content is discarded,
+    // its capacity is reused). Uses this writer's options and scratch buffers, so calling it
+    // repeatedly on the same writer and the same `out` vector does not allocate in steady state.
+    template <HasTypeSchema T>
+    Status writeDocumentTo(
+        std::vector<uint8_t>& out,
+        const T& root,
+        std::span<const uint8_t> prebuiltSchemaTable = {}) {
+        reset();
+        buf_.swap(out);
+        buf_.clear();
+        if (buf_.capacity() < 256) {
+            buf_.reserve(256);
+        }
+        if (fieldStack_.capacity() < 32) {
+            fieldStack_.reserve(32);
+        }
+
+        const bool compress = options_.compression != nullptr;
+        // Uncompressed documents are encoded in place right after the header slot.
+        const size_t bodyStart = compress ? 0 : kFileHeaderSize;
+        buf_.resize(bodyStart);
+
+        if (options_.embedSchema) {
+            std::vector<uint8_t> autoSchemaBytes;
+            std::span<const uint8_t> schemaSpan = prebuiltSchemaTable;
+            if (schemaSpan.empty()) {
+                SchemaTable table = SchemaTable::buildFromType<T>(options_.typeRegistry);
+                autoSchemaBytes = table.encode();
+                schemaSpan = autoSchemaBytes;
+            }
+            writeVarUIntValue(static_cast<uint64_t>(schemaSpan.size()));
+            writeRawBytes(schemaSpan.data(), schemaSpan.size());
+        }
+        putStruct(root);
         if (!status_.isOk()) {
+            buf_.swap(out);
+            out.clear();
             return status_;
         }
+
+        HeaderFlags flags = HeaderFlags::None;
+        if (options_.deterministic) {
+            flags |= HeaderFlags::Deterministic;
+        }
+        if (options_.embedSchema) {
+            flags |= HeaderFlags::EmbeddedSchema;
+        }
+        if (options_.computeChecksum) {
+            flags |= HeaderFlags::HasChecksum;
+        }
+
+        if (compress) {
+            std::vector<uint8_t> compressed;
+            Status cst = options_.compression->compress(buf_, compressed);
+            if (!cst) {
+                buf_.swap(out);
+                out.clear();
+                return cst;
+            }
+            flags |= HeaderFlags::CompressedBlocks;
+            const uint64_t rawSize = static_cast<uint64_t>(buf_.size());
+            buf_.clear();
+            buf_.resize(kFileHeaderSize);
+            writeLe32(options_.compression->codecId());
+            writeVarUIntValue(rawSize);
+            writeRawBytes(compressed.data(), compressed.size());
+        }
+
+        const size_t payloadSize = buf_.size() - kFileHeaderSize;
+        FileHeader header;
+        header.flags = flags;
+        header.rootSchemaVersion = TypeSchema<T>::kVersion;
+        header.rootTypeId = typeIdOf<T>();
+        header.payloadSize = static_cast<uint64_t>(payloadSize);
+        header.checksumXxh64 =
+            options_.computeChecksum ? xxh64(buf_.data() + kFileHeaderSize, payloadSize, 0ULL) : 0ULL;
+        encodeFileHeader(header, buf_.data());
+        buf_.swap(out);
+        return Status::ok();
+    }
+
+    // Write complete framed .cykive file (40-byte header + optional embedded schema + optional compression + XXH64).
+    template <HasTypeSchema T>
+    static Status writeDocumentInto(
+        std::vector<uint8_t>& out,
+        const T& root,
+        const WriteOptions& opts = {},
+        std::span<const uint8_t> prebuiltSchemaTable = {}) {
+        BinaryWriter writer(opts);
+        return writer.writeDocumentTo(out, root, prebuiltSchemaTable);
+    }
+
+    template <HasTypeSchema T>
+    static Result<std::vector<uint8_t>> writeDocument(
+        const T& root,
+        const WriteOptions& opts = {},
+        std::span<const uint8_t> prebuiltSchemaTable = {}) {
+        std::vector<uint8_t> file;
+        Status st = writeDocumentInto(file, root, opts, prebuiltSchemaTable);
+        if (!st) {
+            return st;
+        }
+        return file;
+    }
+
+private:
+    static constexpr size_t kBulkThreshold = 4096;
+
+    // Grows the buffer by `n` bytes and returns a pointer to the new tail.
+    uint8_t* appendUninit(size_t n) {
+        const size_t old = buf_.size();
+        buf_.resize(old + n);
+        return buf_.data() + old;
+    }
+
+    struct FieldRecord {
+        FieldId id = kInvalidFieldId;
+        size_t start = 0; // absolute offset of the le16 FieldId in buf_
+        size_t end = 0;   // one past the field payload
+    };
+
+    // ---- lazy error paths -------------------------------------------------------------------
+    void prependPathField(std::string_view name) {
+        prependStatusPathField(status_, name);
+    }
+
+    void prependPathIndex(size_t index) {
+        prependStatusPathIndex(status_, index);
+    }
+
+    void failDepth() {
+        setError(Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded while writing"));
+    }
+
+    // ---- length-prefixed blocks --------------------------------------------------------------
+    // Reserves a 1-byte length slot and returns the body start offset.
+    size_t beginBlock() {
+        buf_.push_back(0);
+        return buf_.size();
+    }
+
+    // Patches the varuint byte length of the block opened at `bodyStart`.
+    void endBlock(size_t bodyStart) {
+        patchVarUInt(bodyStart - 1, static_cast<uint64_t>(buf_.size() - bodyStart));
+    }
+
+    // Overwrites the 1-byte placeholder at `slot` with varuint(value), widening it if needed.
+    void patchVarUInt(size_t slot, uint64_t value) {
+        if (value < 0x80ULL) {
+            buf_[slot] = static_cast<uint8_t>(value);
+            return;
+        }
+        uint8_t tmp[10];
+        const size_t n = encodeVarUInt(tmp, value);
+        buf_[slot] = tmp[0];
+        buf_.insert(buf_.begin() + static_cast<std::ptrdiff_t>(slot + 1), tmp + 1, tmp + n);
+    }
+
+    struct DepthGuard {
+        BinaryWriter& w;
+        bool ok;
+        explicit DepthGuard(BinaryWriter& writer) : w(writer), ok(++writer.depth_ <= writer.options_.maxDepth) {
+            if (!ok) {
+                w.failDepth();
+            }
+        }
+        ~DepthGuard() {
+            --w.depth_;
+        }
+        DepthGuard(const DepthGuard&) = delete;
+        DepthGuard& operator=(const DepthGuard&) = delete;
+    };
+
+    // ---- values ------------------------------------------------------------------------------
+    template <typename T>
+    void put(const T& value) {
         using U = std::remove_cvref_t<T>;
 
         if constexpr (std::is_same_v<U, bool>) {
-            writeVarUIntValue(value ? 1ULL : 0ULL);
-            return status_;
+            buf_.push_back(value ? uint8_t{1} : uint8_t{0});
         } else if constexpr (std::is_same_v<U, uint8_t> || std::is_same_v<U, uint16_t> ||
                              std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t>) {
             writeVarUIntValue(static_cast<uint64_t>(value));
-            return status_;
         } else if constexpr (std::is_same_v<U, int8_t> || std::is_same_v<U, int16_t> ||
                              std::is_same_v<U, int32_t> || std::is_same_v<U, int64_t>) {
             writeVarSIntValue(static_cast<int64_t>(value));
-            return status_;
         } else if constexpr (std::is_enum_v<U>) {
             using Under = std::underlying_type_t<U>;
             if constexpr (std::is_signed_v<Under>) {
@@ -125,215 +337,75 @@ public:
             } else {
                 writeVarUIntValue(static_cast<uint64_t>(value));
             }
-            return status_;
         } else if constexpr (std::is_same_v<U, float>) {
             writeLe32(floatToLeBits(value, options_.deterministic));
-            return status_;
         } else if constexpr (std::is_same_v<U, double>) {
             writeLe64(doubleToLeBits(value, options_.deterministic));
-            return status_;
         } else if constexpr (std::is_same_v<U, std::string>) {
             writeVarUIntValue(static_cast<uint64_t>(value.size()));
             writeRawBytes(value.data(), value.size());
-            return status_;
         } else if constexpr (kIsByteVector<U>) {
             writeVarUIntValue(static_cast<uint64_t>(value.size()));
             writeRawBytes(value.data(), value.size());
-            return status_;
         } else if constexpr (kIsStdVector<U> || kIsStdArray<U> || kIsStdSpan<U>) {
             using Elem = std::remove_cv_t<typename U::value_type>;
             if constexpr (kIsBulkPodElement<Elem>) {
-                return writeBulkPodArray<Elem>(value.data(), value.size());
+                putBulkPodArray<Elem>(value.data(), value.size());
             } else {
-                return writeSequence(value);
+                putSequence(value);
             }
         } else if constexpr (kIsMapLike<U>) {
-            return writeMap(value);
+            putMap(value);
         } else if constexpr (kIsStdOptional<U>) {
             if (!value.has_value()) {
-                writeU8(0);
-                return status_;
+                buf_.push_back(0);
+                return;
             }
-            writeU8(1);
+            DepthGuard guard(*this);
+            if (!guard.ok) {
+                return;
+            }
+            buf_.push_back(1);
             using Inner = typename U::value_type;
-            writeU8(static_cast<uint8_t>(wireTypeOf<Inner>()));
-            return writeValue(*value);
+            buf_.push_back(static_cast<uint8_t>(wireTypeOf<Inner>()));
+            put(*value);
         } else if constexpr (kIsStdVariant<U>) {
-            return writeVariant(value);
+            putVariant(value);
         } else if constexpr (kIsSmartPtr<U>) {
-            return writeSmartPtr(value);
+            putSmartPtr(value);
         } else if constexpr (HasTypeSchema<U>) {
-            return writeStruct(value);
+            putStruct(value);
         } else {
             static_assert(HasTypeSchema<U>, "Unsupported type in BinaryWriter::writeValue");
-            return status_;
         }
     }
-
-    template <HasTypeSchema T>
-    Status writeStruct(const T& obj) {
-        if (!status_.isOk()) {
-            return status_;
-        }
-
-        std::vector<EncodedField> encodedFields;
-        const UnknownFieldsBag* unknownBag = nullptr;
-
-        StructWriteVisitor<T> visitor(*this, obj, encodedFields, unknownBag);
-        describeType<T>(visitor);
-        if (!status_.isOk()) {
-            return status_;
-        }
-
-        if (unknownBag != nullptr && !unknownBag->empty()) {
-            for (const auto& uf : unknownBag->fields) {
-                bool duplicate = false;
-                for (const auto& existing : encodedFields) {
-                    if (existing.id == uf.id) {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                if (!duplicate) {
-                    encodedFields.push_back(EncodedField{uf.id, uf.wireType, uf.rawPayload});
-                }
-            }
-        }
-
-        if (options_.deterministic) {
-            std::sort(
-                encodedFields.begin(),
-                encodedFields.end(),
-                [](const EncodedField& a, const EncodedField& b) { return a.id < b.id; });
-        }
-
-        std::vector<uint8_t> body;
-        writeVarUInt(body, static_cast<uint64_t>(TypeSchema<T>::kVersion));
-        writeVarUInt(body, static_cast<uint64_t>(encodedFields.size()));
-        for (const auto& f : encodedFields) {
-            uint8_t idBytes[2];
-            storeLe16(idBytes, f.id);
-            body.insert(body.end(), idBytes, idBytes + 2);
-            body.push_back(static_cast<uint8_t>(f.wireType));
-            body.insert(body.end(), f.payload.begin(), f.payload.end());
-        }
-
-        writeVarUIntValue(static_cast<uint64_t>(body.size()));
-        writeRawBytes(body.data(), body.size());
-        return status_;
-    }
-
-    // Write complete framed .cykive file (40-byte header + optional embedded schema + optional compression + XXH64).
-    template <HasTypeSchema T>
-    static Result<std::vector<uint8_t>> writeDocument(
-        const T& root,
-        const WriteOptions& opts = {},
-        std::span<const uint8_t> prebuiltSchemaTable = {}) {
-        BinaryWriter bodyWriter(opts);
-        if (opts.embedSchema) {
-            std::vector<uint8_t> autoSchemaBytes;
-            std::span<const uint8_t> schemaSpan = prebuiltSchemaTable;
-            if (schemaSpan.empty()) {
-                SchemaTable table = SchemaTable::buildFromType<T>(opts.typeRegistry);
-                autoSchemaBytes = table.encode();
-                schemaSpan = autoSchemaBytes;
-            }
-            bodyWriter.writeVarUIntValue(static_cast<uint64_t>(schemaSpan.size()));
-            if (!schemaSpan.empty()) {
-                bodyWriter.writeRawBytes(schemaSpan.data(), schemaSpan.size());
-            }
-        }
-        Status st = bodyWriter.writeStruct(root);
-        if (!st) {
-            return st;
-        }
-
-        std::vector<uint8_t> rawBody = bodyWriter.takeBuffer();
-        std::vector<uint8_t> payload;
-        HeaderFlags flags = HeaderFlags::None;
-        if (opts.deterministic) {
-            flags |= HeaderFlags::Deterministic;
-        }
-        if (opts.embedSchema) {
-            flags |= HeaderFlags::EmbeddedSchema;
-        }
-        if (opts.computeChecksum) {
-            flags |= HeaderFlags::HasChecksum;
-        }
-
-        if (opts.compression != nullptr) {
-            std::vector<uint8_t> compressed;
-            Status cst = opts.compression->compress(rawBody, compressed);
-            if (!cst) {
-                return cst;
-            }
-            flags |= HeaderFlags::CompressedBlocks;
-            uint8_t codecBytes[4];
-            storeLe32(codecBytes, opts.compression->codecId());
-            payload.insert(payload.end(), codecBytes, codecBytes + 4);
-            writeVarUInt(payload, static_cast<uint64_t>(rawBody.size()));
-            payload.insert(payload.end(), compressed.begin(), compressed.end());
-        } else {
-            payload = std::move(rawBody);
-        }
-
-        FileHeader header;
-        header.flags = flags;
-        header.rootSchemaVersion = TypeSchema<T>::kVersion;
-        header.rootTypeId = typeIdOf<T>();
-        header.payloadSize = static_cast<uint64_t>(payload.size());
-        header.checksumXxh64 = opts.computeChecksum ? xxh64(payload.data(), payload.size(), 0ULL) : 0ULL;
-
-        std::vector<uint8_t> file;
-        file.resize(kFileHeaderSize + payload.size());
-        encodeFileHeader(header, file.data());
-        if (!payload.empty()) {
-            bulkCopyBytes(file.data() + kFileHeaderSize, payload.data(), payload.size());
-        }
-        return file;
-    }
-
-private:
-    struct EncodedField {
-        FieldId id = kInvalidFieldId;
-        WireType wireType = WireType::Null;
-        std::vector<uint8_t> payload;
-    };
 
     template <typename T>
     struct StructWriteVisitor : SchemaVisitorBase<StructWriteVisitor<T>> {
-        BinaryWriter& parent;
-        const T& obj;
-        std::vector<EncodedField>& fields;
-        const UnknownFieldsBag*& unknownBag;
+        static constexpr bool kLightweightFieldMeta = true;
+        static constexpr bool kNeedsFieldDefaults = false;
 
-        StructWriteVisitor(
-            BinaryWriter& p,
-            const T& o,
-            std::vector<EncodedField>& f,
-            const UnknownFieldsBag*& u)
-            : parent(p), obj(o), fields(f), unknownBag(u) {}
+        BinaryWriter& w;
+        const T& obj;
+        const UnknownFieldsBag* unknownBag = nullptr;
+
+        StructWriteVisitor(BinaryWriter& writer, const T& o) : w(writer), obj(o) {}
 
         template <typename Owner, typename MemberT>
-        void onField(FieldMeta& meta, MemberT Owner::* ptr, const MemberT* /*defaultVal*/) {
-            if (!parent.status_.isOk()) {
+        void onField(const FieldInfo& info, MemberT Owner::* ptr, const MemberT* /*defaultVal*/) {
+            if (!w.status_.isOk() || hasFlag(info.flags, FieldFlags::Transient)) {
                 return;
             }
-            if (hasFlag(meta.flags, FieldFlags::Transient)) {
+            const size_t start = w.buf_.size();
+            uint8_t* hdr = w.appendUninit(3);
+            storeLe16(hdr, info.id);
+            hdr[2] = static_cast<uint8_t>(wireTypeOf<MemberT>());
+            w.put(obj.*ptr);
+            if (!w.status_.isOk()) {
+                w.prependPathField(info.name);
                 return;
             }
-            FieldPathScope scope(parent.path_, meta.name);
-            BinaryWriter fieldWriter(parent.options_);
-            Status st = fieldWriter.writeValue(obj.*ptr);
-            if (!st) {
-                parent.setError(std::move(st));
-                return;
-            }
-            fields.push_back(EncodedField{
-                meta.id,
-                wireTypeOf<MemberT>(),
-                fieldWriter.takeBuffer()
-            });
+            w.fieldStack_.push_back(FieldRecord{info.id, start, w.buf_.size()});
         }
 
         template <typename Owner, typename BagT>
@@ -342,42 +414,107 @@ private:
         }
     };
 
+    template <HasTypeSchema T>
+    void putStruct(const T& obj) {
+        DepthGuard guard(*this);
+        if (!guard.ok) {
+            return;
+        }
+        const size_t bodyStart = beginBlock();
+        writeVarUIntValue(static_cast<uint64_t>(TypeSchema<T>::kVersion));
+        const size_t countSlot = buf_.size();
+        buf_.push_back(0);
+        const size_t fieldsStart = buf_.size();
+        const size_t recBase = fieldStack_.size();
+
+        StructWriteVisitor<T> visitor(*this, obj);
+        describeType<T>(visitor);
+        if (!status_.isOk()) {
+            fieldStack_.resize(recBase);
+            return;
+        }
+
+        if (visitor.unknownBag != nullptr && !visitor.unknownBag->empty()) {
+            const size_t knownEnd = fieldStack_.size();
+            for (const auto& uf : visitor.unknownBag->fields) {
+                bool duplicate = false;
+                for (size_t i = recBase; i < knownEnd; ++i) {
+                    if (fieldStack_[i].id == uf.id) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) {
+                    continue;
+                }
+                const size_t start = buf_.size();
+                uint8_t* hdr = appendUninit(3);
+                storeLe16(hdr, uf.id);
+                hdr[2] = static_cast<uint8_t>(uf.wireType);
+                writeRawBytes(uf.rawPayload.data(), uf.rawPayload.size());
+                fieldStack_.push_back(FieldRecord{uf.id, start, buf_.size()});
+            }
+        }
+
+        const size_t recEnd = fieldStack_.size();
+        if (options_.deterministic) {
+            sortFieldsInPlace(recBase, recEnd, fieldsStart);
+        }
+        const uint64_t fieldCount = static_cast<uint64_t>(recEnd - recBase);
+        fieldStack_.resize(recBase);
+        patchVarUInt(countSlot, fieldCount);
+        endBlock(bodyStart);
+    }
+
+    // Reorders the encoded fields [fieldsStart, end) by FieldId when they were not already
+    // emitted in ascending order (schemas usually declare ids in order, so this is rare).
+    void sortFieldsInPlace(size_t recBase, size_t recEnd, size_t fieldsStart) {
+        bool sorted = true;
+        for (size_t i = recBase + 1; i < recEnd; ++i) {
+            if (fieldStack_[i].id < fieldStack_[i - 1].id) {
+                sorted = false;
+                break;
+            }
+        }
+        if (sorted) {
+            return;
+        }
+        scratch_.assign(buf_.begin() + static_cast<std::ptrdiff_t>(fieldsStart), buf_.end());
+        const auto first = fieldStack_.begin() + static_cast<std::ptrdiff_t>(recBase);
+        const auto last = fieldStack_.begin() + static_cast<std::ptrdiff_t>(recEnd);
+        std::stable_sort(first, last, [](const FieldRecord& a, const FieldRecord& b) { return a.id < b.id; });
+        size_t dst = fieldsStart;
+        for (auto it = first; it != last; ++it) {
+            const size_t len = it->end - it->start;
+            std::memcpy(buf_.data() + dst, scratch_.data() + (it->start - fieldsStart), len);
+            dst += len;
+        }
+    }
+
     template <typename Elem>
-    Status writeBulkPodArray(const Elem* data, size_t count) {
+    void putBulkPodArray(const Elem* data, size_t count) {
         constexpr BulkPodKind kind = BulkPodTraits<Elem>::kKind;
-        writeU8(static_cast<uint8_t>(kind));
+        buf_.push_back(static_cast<uint8_t>(kind));
         writeVarUIntValue(static_cast<uint64_t>(count));
         if (count == 0) {
-            return status_;
+            return;
         }
 
         const size_t totalBytes = count * sizeof(Elem);
         if constexpr (kIsLittleEndian && !std::is_floating_point_v<Elem>) {
-            // Direct bulk copy at RAM bandwidth (AVX2 / NEON / memcpy).
             writeRawBytes(data, totalBytes);
         } else if constexpr (kIsLittleEndian && std::is_floating_point_v<Elem>) {
-            if (!options_.deterministic) {
-                writeRawBytes(data, totalBytes);
-            } else {
-                // Fast check: scan for any NaN; if none, single bulkCopyBytes!
-                bool hasNaN = false;
+            const size_t oldSize = buf_.size();
+            writeRawBytes(data, totalBytes);
+            if (options_.deterministic) {
+                // Canonicalize NaN payloads in place (single pass over the copied bytes).
+                uint8_t* dst = buf_.data() + oldSize;
                 for (size_t i = 0; i < count; ++i) {
                     if (std::isnan(data[i])) {
-                        hasNaN = true;
-                        break;
-                    }
-                }
-                if (!hasNaN) {
-                    writeRawBytes(data, totalBytes);
-                } else {
-                    const size_t oldSize = buf_.size();
-                    buf_.resize(oldSize + totalBytes);
-                    uint8_t* dst = buf_.data() + oldSize;
-                    for (size_t i = 0; i < count; ++i) {
                         if constexpr (std::is_same_v<Elem, float>) {
-                            storeLe32(dst + i * 4, floatToLeBits(data[i], true));
+                            storeLe32(dst + i * 4, kCanonicalNaN32Bits);
                         } else {
-                            storeLe64(dst + i * 8, doubleToLeBits(data[i], true));
+                            storeLe64(dst + i * 8, kCanonicalNaN64Bits);
                         }
                     }
                 }
@@ -403,160 +540,155 @@ private:
                 }
             }
         }
-        return status_;
     }
 
     template <typename Seq>
-    Status writeSequence(const Seq& seq) {
+    void putSequence(const Seq& seq) {
         using Elem = std::remove_cv_t<typename Seq::value_type>;
-        BinaryWriter sub(options_);
-        sub.writeVarUIntValue(static_cast<uint64_t>(seq.size()));
-        sub.writeU8(static_cast<uint8_t>(wireTypeOf<Elem>()));
+        DepthGuard guard(*this);
+        if (!guard.ok) {
+            return;
+        }
+        const size_t bodyStart = beginBlock();
+        writeVarUIntValue(static_cast<uint64_t>(seq.size()));
+        buf_.push_back(static_cast<uint8_t>(wireTypeOf<Elem>()));
         for (size_t i = 0; i < seq.size(); ++i) {
-            FieldPathScope scope(path_, i);
-            Status st = sub.writeValue(seq[i]);
-            if (!st) {
-                setError(std::move(st));
-                return status_;
+            put(seq[i]);
+            if (!status_.isOk()) {
+                prependPathIndex(i);
+                return;
             }
         }
-        const auto& bytes = sub.buffer();
-        writeVarUIntValue(static_cast<uint64_t>(bytes.size()));
-        writeRawBytes(bytes.data(), bytes.size());
-        return status_;
+        endBlock(bodyStart);
     }
 
     template <typename MapT>
-    Status writeMap(const MapT& map) {
+    void putMapEntry(const typename MapT::value_type& kv, size_t index) {
+        put(kv.first);
+        if (status_.isOk()) {
+            put(kv.second);
+        }
+        if (!status_.isOk()) {
+            prependPathIndex(index);
+        }
+    }
+
+    template <typename MapT>
+    void putMap(const MapT& map) {
         using KeyT = typename MapT::key_type;
         using ValT = typename MapT::mapped_type;
-        const auto entries = sortedMapEntries(map);
-
-        BinaryWriter sub(options_);
-        sub.writeVarUIntValue(static_cast<uint64_t>(entries.size()));
-        sub.writeU8(static_cast<uint8_t>(wireTypeOf<KeyT>()));
-        sub.writeU8(static_cast<uint8_t>(wireTypeOf<ValT>()));
-        for (const auto* kv : entries) {
-            Status stK = sub.writeValue(kv->first);
-            if (!stK) {
-                setError(std::move(stK));
-                return status_;
+        DepthGuard guard(*this);
+        if (!guard.ok) {
+            return;
+        }
+        const size_t bodyStart = beginBlock();
+        writeVarUIntValue(static_cast<uint64_t>(map.size()));
+        buf_.push_back(static_cast<uint8_t>(wireTypeOf<KeyT>()));
+        buf_.push_back(static_cast<uint8_t>(wireTypeOf<ValT>()));
+        size_t index = 0;
+        if constexpr (kIsStdUnorderedMap<MapT>) {
+            for (const auto* kv : sortedMapEntries(map)) {
+                putMapEntry<MapT>(*kv, index++);
+                if (!status_.isOk()) {
+                    return;
+                }
             }
-            Status stV = sub.writeValue(kv->second);
-            if (!stV) {
-                setError(std::move(stV));
-                return status_;
+        } else {
+            for (const auto& kv : map) {
+                putMapEntry<MapT>(kv, index++);
+                if (!status_.isOk()) {
+                    return;
+                }
             }
         }
-        const auto& bytes = sub.buffer();
-        writeVarUIntValue(static_cast<uint64_t>(bytes.size()));
-        writeRawBytes(bytes.data(), bytes.size());
-        return status_;
+        endBlock(bodyStart);
     }
 
     template <typename... Ts>
-    Status writeVariant(const std::variant<Ts...>& var) {
-        BinaryWriter sub(options_);
-        Status visitStatus = Status::ok();
+    void putVariant(const std::variant<Ts...>& var) {
+        DepthGuard guard(*this);
+        if (!guard.ok) {
+            return;
+        }
+        const size_t bodyStart = beginBlock();
         std::visit(
             [&](const auto& alt) {
                 using AltT = std::remove_cvref_t<decltype(alt)>;
                 if constexpr (std::is_same_v<AltT, std::monostate>) {
-                    sub.writeLe64(kInvalidTypeId);
+                    writeLe64(kInvalidTypeId);
                 } else {
                     constexpr TypeId altId = typeIdOf<AltT>();
                     if constexpr (altId == kInvalidTypeId) {
-                        visitStatus = Status::error(
+                        setError(Status::error(
                             ErrorCode::UnknownType,
-                            "Variant alternative has no stable TypeId (specialize TypeSchema<T> or EnumSchema<E>)",
-                            path_);
+                            "Variant alternative has no stable TypeId (specialize TypeSchema<T> or EnumSchema<E>)"));
                     } else {
-                        sub.writeLe64(altId);
-                        sub.writeU8(static_cast<uint8_t>(wireTypeOf<AltT>()));
-                        visitStatus = sub.writeValue(alt);
+                        writeLe64(altId);
+                        buf_.push_back(static_cast<uint8_t>(wireTypeOf<AltT>()));
+                        put(alt);
                     }
                 }
             },
             var);
-        if (!visitStatus) {
-            setError(std::move(visitStatus));
-            return status_;
+        if (status_.isOk()) {
+            endBlock(bodyStart);
         }
-        const auto& bytes = sub.buffer();
-        writeVarUIntValue(static_cast<uint64_t>(bytes.size()));
-        writeRawBytes(bytes.data(), bytes.size());
-        return status_;
     }
 
     template <typename PtrT>
-    Status writeSmartPtr(const PtrT& ptr) {
+    void putSmartPtr(const PtrT& ptr) {
         using Elem = typename PtrT::element_type;
-        BinaryWriter sub(options_);
+        DepthGuard guard(*this);
+        if (!guard.ok) {
+            return;
+        }
+        const size_t bodyStart = beginBlock();
         if (!ptr) {
-            sub.writeLe64(kInvalidTypeId);
+            writeLe64(kInvalidTypeId);
         } else if constexpr (std::is_polymorphic_v<Elem>) {
             const TypeRegistry& reg =
                 options_.typeRegistry != nullptr ? *options_.typeRegistry : TypeRegistry::global();
-            TypeId baseId = typeIdOf<Elem>();
-            if constexpr (HasVirtualTypeId<Elem>) {
-                const TypeId derivedId = ptr->cykiveTypeId();
-                const PolymorphicBinding* binding = nullptr;
-                if (baseId != kInvalidTypeId) {
-                    binding = reg.findBinding(baseId, derivedId);
-                }
-                if (binding == nullptr) {
-                    binding = reg.detectDerivedBinding(baseId, ptr.get());
-                }
-                if (binding == nullptr || !binding->binaryWrite) {
-                    setError(Status::error(
-                        ErrorCode::UnknownType,
-                        "Polymorphic derived type missing binary codec binding",
-                        path_));
-                    return status_;
-                }
-                sub.writeLe64(binding->derivedTypeId);
-                sub.writeU8(static_cast<uint8_t>(WireType::Struct));
-                Status st = binding->binaryWrite(sub, ptr.get());
-                if (!st) {
-                    setError(std::move(st));
-                    return status_;
-                }
-            } else {
-                const PolymorphicBinding* binding = reg.detectDerivedBinding(baseId, ptr.get());
-                if (binding == nullptr || !binding->binaryWrite) {
-                    setError(Status::error(
-                        ErrorCode::UnknownType,
-                        "Polymorphic derived type not registered for binary serialization",
-                        path_));
-                    return status_;
-                }
-                sub.writeLe64(binding->derivedTypeId);
-                sub.writeU8(static_cast<uint8_t>(WireType::Struct));
-                Status st = binding->binaryWrite(sub, ptr.get());
-                if (!st) {
-                    setError(std::move(st));
-                    return status_;
-                }
+            constexpr TypeId baseId = typeIdOf<Elem>();
+            const PolymorphicBinding* binding = nullptr;
+            if constexpr (HasVirtualTypeId<Elem> && baseId != kInvalidTypeId) {
+                binding = reg.findBinding(baseId, ptr->cykiveTypeId());
             }
-        } else {
-            sub.writeLe64(typeIdOf<Elem>());
-            sub.writeU8(static_cast<uint8_t>(wireTypeOf<Elem>()));
-            Status st = sub.writeValue(*ptr);
+            if (binding == nullptr) {
+                binding = reg.detectDerivedBinding(baseId, ptr.get());
+            }
+            if (binding == nullptr || !binding->binaryWrite) {
+                setError(Status::error(
+                    ErrorCode::UnknownType,
+                    "Polymorphic derived type not registered for binary serialization"));
+                return;
+            }
+            writeLe64(binding->derivedTypeId);
+            buf_.push_back(static_cast<uint8_t>(WireType::Struct));
+            Status st = binding->binaryWrite(*this, ptr.get());
             if (!st) {
                 setError(std::move(st));
-                return status_;
+                return;
             }
+        } else {
+            if constexpr (typeIdOf<Elem>() != kInvalidTypeId) {
+                writeLe64(typeIdOf<Elem>());
+            } else {
+                writeLe64(kAnonymousPointeeTypeId);
+            }
+            buf_.push_back(static_cast<uint8_t>(wireTypeOf<Elem>()));
+            put(*ptr);
         }
-        const auto& bytes = sub.buffer();
-        writeVarUIntValue(static_cast<uint64_t>(bytes.size()));
-        writeRawBytes(bytes.data(), bytes.size());
-        return status_;
+        if (status_.isOk()) {
+            endBlock(bodyStart);
+        }
     }
 
     WriteOptions options_;
     std::vector<uint8_t> buf_;
     Status status_ = Status::ok();
-    FieldPath path_;
+    std::vector<FieldRecord> fieldStack_;
+    std::vector<uint8_t> scratch_;
+    uint32_t depth_ = 0;
 };
 
 } // namespace cykive

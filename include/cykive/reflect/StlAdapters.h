@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "cykive/core/Limits.h"
 #include "cykive/core/Types.h"
 #include "cykive/reflect/FieldMeta.h"
 #include "cykive/reflect/Schema.h"
@@ -383,7 +384,20 @@ template <typename T>
     } else if constexpr (std::is_same_v<U, std::vector<uint8_t>>) {
         return DynamicValue(value);
     } else if constexpr (std::is_enum_v<U>) {
-        return DynamicValue(static_cast<int64_t>(value));
+        using Under = std::underlying_type_t<U>;
+        if constexpr (std::is_same_v<Under, bool>) {
+            return DynamicValue(static_cast<int64_t>(static_cast<Under>(value) ? 1 : 0));
+        } else if constexpr (std::is_unsigned_v<Under>) {
+            // Enums are exposed as int64 unless the raw value does not fit (huge uint64 enums).
+            const uint64_t raw = static_cast<uint64_t>(value);
+            int64_t asSigned = 0;
+            if (checkedUInt64ToInt64(raw, asSigned)) {
+                return DynamicValue(asSigned);
+            }
+            return DynamicValue(raw);
+        } else {
+            return DynamicValue(static_cast<int64_t>(value));
+        }
     } else {
         return Status::error(
             ErrorCode::TypeMismatch,
@@ -391,6 +405,52 @@ template <typename T>
     }
 }
 
+namespace detail {
+
+// Range-checked extraction of a DynamicValue integer into a signed integral type.
+template <typename IntT>
+[[nodiscard]] Status dynamicToSigned(const DynamicValue& dv, IntT& out) {
+    int64_t wide = 0;
+    if (const auto* i = std::get_if<int64_t>(&dv.data)) {
+        wide = *i;
+    } else if (const auto* u = std::get_if<uint64_t>(&dv.data)) {
+        if (!checkedUInt64ToInt64(*u, wide)) {
+            return Status::error(ErrorCode::TypeMismatch, "DynamicValue integer out of range for target type");
+        }
+    } else {
+        return Status::error(ErrorCode::TypeMismatch, "DynamicValue is not signed integer");
+    }
+    if (!checkedNarrowSigned<IntT>(wide, out)) {
+        return Status::error(ErrorCode::TypeMismatch, "DynamicValue integer out of range for target type");
+    }
+    return Status::ok();
+}
+
+// Range-checked extraction of a DynamicValue integer into an unsigned integral type.
+template <typename UIntT>
+[[nodiscard]] Status dynamicToUnsigned(const DynamicValue& dv, UIntT& out) {
+    uint64_t wide = 0;
+    if (const auto* u = std::get_if<uint64_t>(&dv.data)) {
+        wide = *u;
+    } else if (const auto* i = std::get_if<int64_t>(&dv.data)) {
+        if (*i < 0) {
+            return Status::error(ErrorCode::TypeMismatch, "Negative DynamicValue for unsigned target type");
+        }
+        wide = static_cast<uint64_t>(*i);
+    } else {
+        return Status::error(ErrorCode::TypeMismatch, "DynamicValue is not unsigned integer");
+    }
+    if (!checkedNarrowUnsigned<UIntT>(wide, out)) {
+        return Status::error(ErrorCode::TypeMismatch, "DynamicValue integer out of range for target type");
+    }
+    return Status::ok();
+}
+
+} // namespace detail
+
+// Assigns a DynamicValue to a scalar / enum / string / bytes field. Integer and float targets are
+// range-checked: a value that does not fit the target type is rejected with TypeMismatch and the
+// target is left unchanged (no silent truncation, no float-cast UB).
 template <typename T>
 [[nodiscard]] Status fromDynamicValue(const DynamicValue& dv, T& out) {
     using U = std::remove_cvref_t<T>;
@@ -401,20 +461,31 @@ template <typename T>
         return Status::ok();
     } else if constexpr (std::is_same_v<U, int8_t> || std::is_same_v<U, int16_t> ||
                          std::is_same_v<U, int32_t> || std::is_same_v<U, int64_t>) {
-        auto r = dv.asInt64();
-        if (!r) return r.status();
-        out = static_cast<U>(r.value());
+        U tmp{};
+        Status st = detail::dynamicToSigned<U>(dv, tmp);
+        if (!st) return st;
+        out = tmp;
         return Status::ok();
     } else if constexpr (std::is_same_v<U, uint8_t> || std::is_same_v<U, uint16_t> ||
                          std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t>) {
-        auto r = dv.asUInt64();
-        if (!r) return r.status();
-        out = static_cast<U>(r.value());
+        U tmp{};
+        Status st = detail::dynamicToUnsigned<U>(dv, tmp);
+        if (!st) return st;
+        out = tmp;
         return Status::ok();
-    } else if constexpr (std::is_same_v<U, float> || std::is_same_v<U, double>) {
+    } else if constexpr (std::is_same_v<U, float>) {
         auto r = dv.asDouble();
         if (!r) return r.status();
-        out = static_cast<U>(r.value());
+        float f = 0.0f;
+        if (!checkedDoubleToFloat(r.value(), f)) {
+            return Status::error(ErrorCode::TypeMismatch, "DynamicValue overflows float32");
+        }
+        out = f;
+        return Status::ok();
+    } else if constexpr (std::is_same_v<U, double>) {
+        auto r = dv.asDouble();
+        if (!r) return r.status();
+        out = r.value();
         return Status::ok();
     } else if constexpr (std::is_same_v<U, std::string>) {
         auto r = dv.asString();
@@ -428,9 +499,28 @@ template <typename T>
         }
         return Status::error(ErrorCode::TypeMismatch, "DynamicValue is not bytes");
     } else if constexpr (std::is_enum_v<U>) {
-        auto r = dv.asInt64();
-        if (!r) return r.status();
-        out = static_cast<U>(r.value());
+        using Under = std::underlying_type_t<U>;
+        Under raw{};
+        if constexpr (std::is_same_v<Under, bool>) {
+            if (const auto* b = std::get_if<bool>(&dv.data)) {
+                raw = *b;
+            } else {
+                uint8_t bit = 0;
+                Status st = detail::dynamicToUnsigned<uint8_t>(dv, bit);
+                if (!st) return st;
+                if (bit > 1) {
+                    return Status::error(ErrorCode::TypeMismatch, "DynamicValue out of range for bool enum");
+                }
+                raw = (bit == 1);
+            }
+        } else if constexpr (std::is_signed_v<Under>) {
+            Status st = detail::dynamicToSigned<Under>(dv, raw);
+            if (!st) return st;
+        } else {
+            Status st = detail::dynamicToUnsigned<Under>(dv, raw);
+            if (!st) return st;
+        }
+        out = static_cast<U>(raw);
         return Status::ok();
     } else {
         return Status::error(

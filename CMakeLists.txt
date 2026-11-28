@@ -141,6 +141,7 @@ if(CYKIVE_BUILD_TESTS)
     cykive_add_test(cykive_json_convert_regression tests/JsonAndConvertRegression.cpp)
     cykive_add_test(cykive_bitstream_delta_regression tests/BitStreamDeltaRegression.cpp)
     cykive_add_test(cykive_security_fuzz_regression tests/SecurityFuzzRegression.cpp)
+    cykive_add_test(cykive_allocation_budgets tests/AllocationBudgets.cpp)
 endif()
 
 # ---------------------------------------------------------------------------

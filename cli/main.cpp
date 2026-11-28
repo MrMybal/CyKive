@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,12 +30,32 @@ Result<std::vector<uint8_t>> readFileBytes(const std::string& path) {
 }
 
 Status writeFileBytes(const std::string& path, const void* data, size_t size) {
+    if (size > (static_cast<size_t>((std::numeric_limits<std::streamsize>::max)()))) {
+        return Status::error(ErrorCode::IoError, "Output too large to write: " + path);
+    }
     std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
     if (!ofs) {
         return Status::error(ErrorCode::IoError, "Unable to open file for writing: " + path);
     }
     if (size > 0 && !ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(size))) {
         return Status::error(ErrorCode::IoError, "Failed to write file bytes: " + path);
+    }
+    // Buffered bytes only reach the disk on flush/close; a full disk or I/O error shows up here.
+    if (!ofs.flush()) {
+        return Status::error(ErrorCode::IoError, "Failed to flush file (disk full or I/O error): " + path);
+    }
+    ofs.close();
+    if (ofs.fail()) {
+        return Status::error(ErrorCode::IoError, "Failed to close file (disk full or I/O error): " + path);
+    }
+    return Status::ok();
+}
+
+Status writeStdout(const std::string& text) {
+    std::cout.write(text.data(), static_cast<std::streamsize>(text.size()));
+    std::cout.flush();
+    if (!std::cout) {
+        return Status::error(ErrorCode::IoError, "Failed to write to standard output");
     }
     return Status::ok();
 }
@@ -70,7 +91,11 @@ int main(int argc, char** argv) {
             std::cerr << doc.status().toString() << "\n";
             return 2;
         }
-        std::cout << doc.value().dumpSummary();
+        Status st = writeStdout(doc.value().dumpSummary());
+        if (!st) {
+            std::cerr << st.toString() << "\n";
+            return 2;
+        }
         return 0;
     }
 
@@ -108,7 +133,11 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else {
-            std::cout << jsonRes.value();
+            Status st = writeStdout(jsonRes.value());
+            if (!st) {
+                std::cerr << st.toString() << "\n";
+                return 2;
+            }
         }
         return 0;
     }

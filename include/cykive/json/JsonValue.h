@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -29,6 +30,11 @@ struct JsonValue {
         JsonObject>;
 
     Storage data;
+    // Set by the parser for an integer literal (no fraction / exponent) that does not fit int64 or
+    // uint64, e.g. -9223372036854775809. It is kept as the nearest double so floating-point
+    // targets still accept it, but integer conversions (toInt64 / toUInt64) reject it instead of
+    // silently clamping to the nearest representable bound. Not part of equality.
+    bool integerLiteralOverflow = false;
 
     JsonValue() : data(std::monostate{}) {}
     JsonValue(std::nullptr_t) : data(std::monostate{}) {}
@@ -82,6 +88,9 @@ struct JsonValue {
         }
         if (const auto* p = std::get_if<double>(&data)) {
             int64_t out = 0;
+            if (integerLiteralOverflow) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON integer literal out of int64 range");
+            }
             if (!checkedDoubleToInt64(*p, out, true)) {
                 return Status::error(ErrorCode::TypeMismatch, "JSON number out of range or non-integer for int64");
             }
@@ -98,6 +107,9 @@ struct JsonValue {
         }
         if (const auto* p = std::get_if<double>(&data)) {
             uint64_t out = 0;
+            if (integerLiteralOverflow) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON integer literal out of uint64 range");
+            }
             if (!checkedDoubleToUInt64(*p, out, true)) {
                 return Status::error(ErrorCode::TypeMismatch, "JSON number out of range or non-integer for uint64");
             }
@@ -113,11 +125,21 @@ struct JsonValue {
         return Status::error(ErrorCode::TypeMismatch, "JSON value is not numeric");
     }
 
-    [[nodiscard]] bool operator==(const JsonValue& other) const = default;
+    [[nodiscard]] bool operator==(const JsonValue& other) const {
+        return data == other.data;
+    }
 };
 
 // Deterministic Base64 helpers for binary byte buffers in JSON.
 [[nodiscard]] std::string encodeBase64(const uint8_t* data, size_t size);
 [[nodiscard]] Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded);
+
+// Strict UTF-8 validation (RFC 3629): rejects overlong forms, UTF-16 surrogates (U+D800..U+DFFF),
+// code points above U+10FFFF and truncated / stray continuation bytes.
+[[nodiscard]] bool isValidUtf8(std::string_view text) noexcept;
+
+// Length of the well-formed UTF-8 sequence starting at text[offset] (1..4), or 0 when the bytes
+// there are ill-formed (same rules as isValidUtf8). Requires offset < text.size().
+[[nodiscard]] size_t utf8SequenceLengthAt(std::string_view text, size_t offset) noexcept;
 
 } // namespace cykive

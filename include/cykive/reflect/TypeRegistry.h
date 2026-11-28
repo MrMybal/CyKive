@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <typeindex>
 #include <vector>
 
 #include "cykive/core/Status.h"
@@ -32,9 +33,13 @@ struct RuntimeFieldInfo {
     std::function<const void*(const void* obj)> constPtr;
 };
 
+struct TypeInfo;
+
 struct PolymorphicBinding {
     TypeId baseTypeId = kInvalidTypeId;
     TypeId derivedTypeId = kInvalidTypeId;
+    // TypeInfo of the exact C++ Derived type this binding was registered for (owned by the registry).
+    const TypeInfo* derivedTypeInfo = nullptr;
     // Detect whether a Base* points to this exact Derived type without typeid().name().
     std::function<bool(const void* basePtr)> matchesBase;
     // Convert Base* <-> Derived*.
@@ -88,11 +93,16 @@ public:
 
     TypeRegistry() = default;
 
+    // Registers T and returns T's own TypeInfo. Several C++ types may share one kTypeName (and
+    // therefore one TypeId), e.g. historical schema versions PlayerV1 (v1) and Player (v2) of
+    // "game.Player". Each C++ type keeps its own TypeInfo (size, field accessors), keyed by
+    // std::type_index, so registerType<T>() never hands back the layout of another C++ type.
+    // findById()/findByName() resolve a shared TypeId to the highest registered version.
     template <HasTypeSchema T>
     const TypeInfo& registerType() {
         using U = std::remove_cvref_t<T>;
         const TypeId id = typeIdOf<U>();
-        if (const TypeInfo* existing = findById(id)) {
+        if (const TypeInfo* existing = findByCppType(std::type_index(typeid(U)))) {
             return *existing;
         }
 
@@ -113,7 +123,13 @@ public:
         FieldCollector<U> collector(info);
         describeType<U>(collector);
 
-        return insertTypeInfo(std::move(info));
+        return insertTypeInfo(std::type_index(typeid(U)), std::move(info));
+    }
+
+    // TypeInfo of exactly the C++ type T, or nullptr when T was not registered in this registry.
+    template <typename T>
+    [[nodiscard]] const TypeInfo* findType() const {
+        return findByCppType(std::type_index(typeid(std::remove_cvref_t<T>)));
     }
 
     template <typename Base, HasTypeSchema Derived>
@@ -135,6 +151,7 @@ public:
         PolymorphicBinding binding;
         binding.baseTypeId = baseId;
         binding.derivedTypeId = derivedInfo.typeId;
+        binding.derivedTypeInfo = &derivedInfo;
         if constexpr (HasVirtualTypeId<Base>) {
             binding.matchesBase = [derivedId = derivedInfo.typeId](const void* basePtr) -> bool {
                 if (basePtr == nullptr) {
@@ -186,8 +203,8 @@ public:
             delete static_cast<Base*>(raw);
         };
 
-        registerPolymorphicBinding(std::move(binding));
-        return *findById(derivedInfo.typeId);
+        registerPolymorphicBinding(derivedInfo, std::move(binding));
+        return derivedInfo;
     }
 
     // Attach codec callbacks for a previously registered (Base, Derived) polymorphic pair.
@@ -203,10 +220,20 @@ public:
         std::function<Status(JsonWriter&, const void* basePtr)> writer,
         std::function<Status(JsonReader&, void* basePtr)> reader);
 
+    // When several C++ types share a TypeId, findById/findByName return the one with the highest
+    // schema version (first registered wins on a tie). Use findType<T>() for an exact C++ type.
     [[nodiscard]] const TypeInfo* findById(TypeId id) const;
     [[nodiscard]] const TypeInfo* findByName(std::string_view name) const;
+    // Every TypeInfo registered for a TypeId (one per C++ type), in registration order.
+    [[nodiscard]] std::vector<const TypeInfo*> findAllById(TypeId id) const;
+    // One TypeInfo per TypeId (the same one findById returns), ordered by TypeId.
     [[nodiscard]] std::vector<const TypeInfo*> allTypes() const;
 
+    // Polymorphic bindings are immutable once published: attaching a codec publishes a new
+    // binding object instead of mutating the old one, and every binding ever published stays
+    // alive until the registry is destroyed. Returned pointers are therefore stable and safe to
+    // use (including calling their std::function members) without holding the registry lock,
+    // even while other threads register types or codecs concurrently.
     [[nodiscard]] const PolymorphicBinding* findBinding(TypeId baseTypeId, TypeId derivedTypeId) const;
     [[nodiscard]] const PolymorphicBinding* detectDerivedBinding(
         TypeId baseTypeId,
@@ -295,13 +322,25 @@ private:
         TypeInfo& info_;
     };
 
-    const TypeInfo& insertTypeInfo(TypeInfo info);
-    void registerPolymorphicBinding(PolymorphicBinding binding);
+    [[nodiscard]] const TypeInfo* findByCppType(std::type_index cppType) const;
+    const TypeInfo& insertTypeInfo(std::type_index cppType, TypeInfo info);
+    void registerPolymorphicBinding(const TypeInfo& derivedInfo, PolymorphicBinding binding);
+    // Requires mutex_ held. Publishes `binding` as the current binding for its (base, derived) pair.
+    const PolymorphicBinding* publishBindingLocked(std::unique_ptr<PolymorphicBinding> binding);
+    [[nodiscard]] const PolymorphicBinding* findBindingLocked(TypeId baseTypeId, TypeId derivedTypeId) const;
 
     mutable std::mutex mutex_;
-    std::map<TypeId, std::unique_ptr<TypeInfo>> typesById_;
+    // Owning storage, one TypeInfo per registered C++ type.
+    std::map<std::type_index, std::unique_ptr<TypeInfo>> typesByCppType_;
+    // Canonical TypeInfo per TypeId (highest version among the C++ types sharing the id).
+    std::map<TypeId, const TypeInfo*> typesById_;
+    // All TypeInfos per TypeId, in registration order.
+    std::map<TypeId, std::vector<const TypeInfo*>> allTypesById_;
     std::map<std::string, TypeId, std::less<>> idsByName_;
-    std::map<TypeId, std::vector<std::unique_ptr<PolymorphicBinding>>> polyByBase_;
+    // Owning storage of every binding ever published (never freed before the registry).
+    std::vector<std::unique_ptr<PolymorphicBinding>> bindingStorage_;
+    // Current (latest) binding for each (base, derived) pair, in first-registration order.
+    std::map<TypeId, std::vector<const PolymorphicBinding*>> polyByBase_;
 };
 
 } // namespace cykive

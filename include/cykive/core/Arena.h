@@ -29,8 +29,40 @@ public:
     Arena(const Arena&) = delete;
     Arena& operator=(const Arena&) = delete;
 
-    Arena(Arena&& other) noexcept = default;
-    Arena& operator=(Arena&& other) noexcept = default;
+    // Moving transfers the external buffer (fixed mode) or the owned blocks (growable mode) to the
+    // destination. The source keeps its mode but is left empty: a moved-from fixed arena has no
+    // buffer (allocate() returns nullptr), a moved-from growable arena owns no blocks. The buffer
+    // is never shared by two arenas.
+    Arena(Arena&& other) noexcept
+        : externalBuffer_(std::exchange(other.externalBuffer_, nullptr)),
+          externalCapacity_(std::exchange(other.externalCapacity_, size_t{0})),
+          externalOffset_(std::exchange(other.externalOffset_, size_t{0})),
+          blocks_(std::move(other.blocks_)),
+          currentBlockIndex_(std::exchange(other.currentBlockIndex_, size_t{0})),
+          defaultBlockSize_(other.defaultBlockSize_),
+          totalUsed_(std::exchange(other.totalUsed_, size_t{0})),
+          totalCapacity_(std::exchange(other.totalCapacity_, size_t{0})),
+          heapAllocations_(std::exchange(other.heapAllocations_, size_t{0})),
+          fixedMode_(other.fixedMode_) {
+        other.blocks_.clear();
+    }
+
+    Arena& operator=(Arena&& other) noexcept {
+        if (this != &other) {
+            externalBuffer_ = std::exchange(other.externalBuffer_, nullptr);
+            externalCapacity_ = std::exchange(other.externalCapacity_, size_t{0});
+            externalOffset_ = std::exchange(other.externalOffset_, size_t{0});
+            blocks_ = std::move(other.blocks_);
+            other.blocks_.clear();
+            currentBlockIndex_ = std::exchange(other.currentBlockIndex_, size_t{0});
+            defaultBlockSize_ = other.defaultBlockSize_;
+            totalUsed_ = std::exchange(other.totalUsed_, size_t{0});
+            totalCapacity_ = std::exchange(other.totalCapacity_, size_t{0});
+            heapAllocations_ = std::exchange(other.heapAllocations_, size_t{0});
+            fixedMode_ = other.fixedMode_;
+        }
+        return *this;
+    }
 
     [[nodiscard]] void* allocate(size_t bytes, size_t alignment = alignof(std::max_align_t)) {
         if (alignment == 0 || (alignment & (alignment - 1)) != 0) {

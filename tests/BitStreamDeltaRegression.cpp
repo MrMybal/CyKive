@@ -216,6 +216,150 @@ void testChainedDeltasAndPrefabOverrides(test::TestContext& ctx) {
         ErrorCode::DeltaIncompatible);
 }
 
+// ---- Compact netcode deltas -------------------------------------------------------------
+struct NetQuat {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+};
+struct NetEntity {
+    uint32_t id = 0;
+    float px = 0.0f;
+    float py = 0.0f;
+    int32_t health = 100;
+    bool alive = true;
+    NetQuat rot;
+    std::vector<int32_t> slots{0, 0, 0};
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<NetQuat> {
+    static constexpr std::string_view kTypeName = "delta.NetQuat";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("x", &NetQuat::x);
+        s.template field<2>("y", &NetQuat::y);
+        s.template field<3>("z", &NetQuat::z);
+        s.template field<4>("w", &NetQuat::w);
+    }
+};
+template <>
+struct DeltaValueCodec<NetQuat> {
+    static void write(const NetQuat& q, BitWriter& w) { (void)w.writeUnitQuatSmallestThree(q.x, q.y, q.z, q.w, 12); }
+    static Status read(NetQuat& q, BitReader& r) { return r.readUnitQuatSmallestThree(q.x, q.y, q.z, q.w, 12); }
+};
+template <>
+struct TypeSchema<NetEntity> {
+    static constexpr std::string_view kTypeName = "delta.NetEntity";
+    static constexpr SchemaVersion kVersion = 2;
+    static void describe(auto& s) {
+        s.template field<1>("id", &NetEntity::id);
+        s.template field<2>("px", &NetEntity::px).range(-512.0, 512.0, 0.01);
+        s.template field<3>("py", &NetEntity::py).range(-512.0, 512.0);
+        s.template field<4>("health", &NetEntity::health);
+        s.template field<5>("alive", &NetEntity::alive);
+        s.template field<6>("rot", &NetEntity::rot);
+        s.template field<7>("slots", &NetEntity::slots);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+void testCompactNetcodeDeltas(test::TestContext& ctx) {
+    NetEntity base;
+    base.id = 7;
+    NetEntity moved = base;
+    moved.px = 12.25f;
+
+    // Lossless: header (4 B) + 1 root bit + 2 field bits + 32-bit float ~ 9 bytes.
+    auto d = DeltaCodec::encodeDelta(base, moved);
+    CYKIVE_CHECK(ctx, d.isOk());
+    CYKIVE_CHECK(ctx, d.value().size() <= 9);
+    NetEntity client = base;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(client, d.value()).isOk());
+    CYKIVE_CHECK_EQ(ctx, client.px, moved.px);
+
+    // Unchanged object: header + a single bit.
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::encodeDelta(base, base).value().size(), size_t(5));
+
+    // Trailing data after a complete delta is rejected.
+    std::vector<uint8_t> padded = d.value();
+    padded.push_back(0xFF);
+    NetEntity t2 = base;
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(t2, padded).code, ErrorCode::InvalidFormat);
+
+    // Fingerprint mismatch (other type) is rejected.
+    PrefabEntity other;
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(other, d.value()).code, ErrorCode::DeltaIncompatible);
+
+    // Opt-in quantization uses .range(): step 0.01 over [-512, 512] -> 17 bits instead of 32.
+    DeltaOptions q;
+    q.quantizeRangedFloats = true;
+    auto dq = DeltaCodec::encodeDelta(base, moved, q);
+    CYKIVE_CHECK(ctx, dq.isOk() && dq.value().size() < d.value().size());
+    NetEntity cq = base;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(cq, dq.value(), q).isOk());
+    CYKIVE_CHECK(ctx, std::fabs(cq.px - moved.px) <= 0.01f);
+    // Out-of-range values are not clamped: they fall back to exact raw bits.
+    NetEntity far = base;
+    far.py = 9000.5f;
+    NetEntity cf = base;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(cf, DeltaCodec::encodeDelta(base, far, q).value(), q).isOk());
+    CYKIVE_CHECK_EQ(ctx, cf.py, far.py);
+
+    // Custom DeltaValueCodec: smallest-three quaternion (2 + 3*12 bits).
+    NetEntity turned = base;
+    turned.rot = NetQuat{0.0f, 0.70710677f, 0.0f, 0.70710677f};
+    NetEntity ct = base;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(ct, DeltaCodec::encodeDelta(base, turned).value()).isOk());
+    CYKIVE_CHECK(ctx, std::fabs(ct.rot.y - turned.rot.y) < 1e-3f && std::fabs(ct.rot.w - turned.rot.w) < 1e-3f);
+
+    // Masked sequence deltas carry the element count: a receiver whose baseline has a different
+    // size gets DeltaIncompatible instead of silently mis-decoding the rest of the stream.
+    NetEntity slotChange = base;
+    slotChange.slots[1] = 5;
+    auto ds = DeltaCodec::encodeDelta(base, slotChange).value();
+    NetEntity desynced = base;
+    desynced.slots.push_back(1);
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(desynced, ds).code, ErrorCode::DeltaIncompatible);
+    NetEntity synced = base;
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(synced, ds).isOk());
+    CYKIVE_CHECK(ctx, synced.slots == slotChange.slots);
+
+    // Batched packet: one header, then one body per entity (1 bit when unchanged).
+    std::vector<NetEntity> serverBase(64), serverCur(64), clientState(64);
+    for (size_t i = 0; i < serverBase.size(); ++i) {
+        serverBase[i].id = static_cast<uint32_t>(i);
+        serverCur[i] = serverBase[i];
+        clientState[i] = serverBase[i];
+        if (i % 8 == 0) serverCur[i].health -= 10;
+        if (i % 5 == 0) serverCur[i].alive = false;
+    }
+    BitWriter packet;
+    DeltaCodec::writeDeltaHeader<NetEntity>(packet);
+    bool ok = true;
+    for (size_t i = 0; i < serverCur.size(); ++i) ok &= DeltaCodec::writeDeltaBody(serverBase[i], serverCur[i], packet).isOk();
+    CYKIVE_CHECK(ctx, ok);
+    CYKIVE_CHECK(ctx, packet.byteLength() < 56); // 45 unchanged entities cost 1 bit each
+    BitReader pr(packet.buffer());
+    CYKIVE_CHECK(ctx, DeltaCodec::readDeltaHeader<NetEntity>(pr).isOk());
+    for (size_t i = 0; i < clientState.size(); ++i) ok &= DeltaCodec::applyDeltaBody(clientState[i], pr).isOk();
+    CYKIVE_CHECK(ctx, ok);
+    CYKIVE_CHECK(ctx, pr.atPaddedEnd());
+    bool same = true;
+    for (size_t i = 0; i < clientState.size(); ++i) same &= DeltaCodec::equals(clientState[i], serverCur[i]);
+    CYKIVE_CHECK(ctx, same);
+
+    // Speculative nested writes leave no stray bits behind.
+    BitWriter bw;
+    bw.writeBitsFast(0x1FF, 9);
+    bw.truncateBits(3);
+    CYKIVE_CHECK_EQ(ctx, bw.bitLength(), size_t(3));
+    CYKIVE_CHECK_EQ(ctx, bw.buffer().size(), size_t(1));
+    CYKIVE_CHECK_EQ(ctx, bw.buffer()[0], uint8_t(0x07));
+}
+
 } // namespace
 
 int main() {
@@ -223,5 +367,6 @@ int main() {
     testBitPackingAndQuantization(ctx);
     testSmallestThreeQuaternions(ctx);
     testChainedDeltasAndPrefabOverrides(ctx);
+    testCompactNetcodeDeltas(ctx);
     return ctx.summary("BitStreamDeltaRegression");
 }

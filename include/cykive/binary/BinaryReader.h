@@ -45,10 +45,12 @@ public:
     [[nodiscard]] size_t remaining() const noexcept { return size_ - pos_; }
     [[nodiscard]] const ReadOptions& options() const noexcept { return options_; }
     [[nodiscard]] const ReadLimits& limits() const noexcept { return options_.limits; }
-    [[nodiscard]] FieldPath& fieldPath() noexcept { return path_; }
-    [[nodiscard]] const FieldPath& fieldPath() const noexcept { return path_; }
-    [[nodiscard]] AllocationBudget& budget() noexcept { return budget_; }
-    void setBudget(const AllocationBudget& budget) noexcept { budget_ = budget; }
+    // Sub-readers share the FieldPath and AllocationBudget of the reader they were created from
+    // (no copy), so these accessors always return the root's objects.
+    [[nodiscard]] FieldPath& fieldPath() noexcept { return P(); }
+    [[nodiscard]] const FieldPath& fieldPath() const noexcept { return P(); }
+    [[nodiscard]] AllocationBudget& budget() noexcept { return B(); }
+    void setBudget(const AllocationBudget& budget) noexcept { B() = budget; }
     void setDepth(uint32_t depth) noexcept { depth_ = depth; }
     [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
 
@@ -70,21 +72,27 @@ public:
     };
 
     // Create a bounded sub-reader sharing limits, depth, path, and allocation budget.
+    // The sub-reader references this reader's path and budget, so it must not outlive it.
     [[nodiscard]] BinaryReader makeSubReader(std::span<const uint8_t> slice, uint32_t nextDepth) const {
         BinaryReader sub(slice, options_);
         sub.depth_ = nextDepth;
-        sub.budget_ = budget_;
-        sub.path_ = path_;
+        auto* self = const_cast<BinaryReader*>(this);
+        sub.sharedPath_ = &self->P();
+        sub.sharedBudget_ = &self->B();
         return sub;
     }
 
+    // Kept for source compatibility: budgets are shared, so this only matters for readers that
+    // were not created with makeSubReader.
     void mergeSubBudget(const BinaryReader& sub) noexcept {
-        budget_ = sub.budget_;
+        if (sub.sharedBudget_ != &B()) {
+            B() = sub.B();
+        }
     }
 
     [[nodiscard]] Status readU8(uint8_t& out) {
         if (remaining() < 1) {
-            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u8", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u8", P());
         }
         out = data_[pos_++];
         return Status::ok();
@@ -92,7 +100,7 @@ public:
 
     [[nodiscard]] Status readLe16(uint16_t& out) {
         if (remaining() < 2) {
-            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u16", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u16", P());
         }
         out = loadLe16(data_ + pos_);
         pos_ += 2;
@@ -101,7 +109,7 @@ public:
 
     [[nodiscard]] Status readLe32(uint32_t& out) {
         if (remaining() < 4) {
-            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u32", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u32", P());
         }
         out = loadLe32(data_ + pos_);
         pos_ += 4;
@@ -110,7 +118,7 @@ public:
 
     [[nodiscard]] Status readLe64(uint64_t& out) {
         if (remaining() < 8) {
-            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u64", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading u64", P());
         }
         out = loadLe64(data_ + pos_);
         pos_ += 8;
@@ -118,16 +126,16 @@ public:
     }
 
     [[nodiscard]] Status readVarUIntValue(uint64_t& out) {
-        return readVarUInt(data_, size_, pos_, out, path_);
+        return readVarUInt(data_, size_, pos_, out, P());
     }
 
     [[nodiscard]] Status readVarSIntValue(int64_t& out) {
-        return readVarSInt(data_, size_, pos_, out, path_);
+        return readVarSInt(data_, size_, pos_, out, P());
     }
 
     [[nodiscard]] Status readSlice(uint64_t byteLen, std::span<const uint8_t>& out) {
         if (byteLen > remaining()) {
-            return Status::error(ErrorCode::UnexpectedEof, "Slice length exceeds remaining buffer", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Slice length exceeds remaining buffer", P());
         }
         out = std::span<const uint8_t>(data_ + pos_, static_cast<size_t>(byteLen));
         pos_ += static_cast<size_t>(byteLen);
@@ -140,90 +148,13 @@ public:
         WireType wt,
         std::span<const uint8_t>* outRawSlice = nullptr) {
         const size_t startPos = pos_;
-        Status st = Status::ok();
-        switch (wt) {
-            case WireType::VarIntUnsigned:
-            case WireType::VarIntSigned: {
-                uint64_t dummy = 0;
-                st = readVarUIntValue(dummy);
-                break;
-            }
-            case WireType::Fixed32: {
-                uint32_t dummy = 0;
-                st = readLe32(dummy);
-                break;
-            }
-            case WireType::Fixed64: {
-                uint64_t dummy = 0;
-                st = readLe64(dummy);
-                break;
-            }
-            case WireType::Bytes:
-            case WireType::Struct:
-            case WireType::Sequence:
-            case WireType::Map:
-            case WireType::Variant: {
-                uint64_t len = 0;
-                st = readVarUIntValue(len);
-                if (st) {
-                    std::span<const uint8_t> dummy;
-                    st = readSlice(len, dummy);
-                }
-                break;
-            }
-            case WireType::BulkPodArray: {
-                uint8_t rawKind = 0;
-                st = readU8(rawKind);
-                if (!st) break;
-                if (!isValidBulkPodKind(rawKind)) {
-                    st = Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", path_);
-                    break;
-                }
-                uint64_t count = 0;
-                st = readVarUIntValue(count);
-                if (!st) break;
-                const size_t elemSize = bulkPodElementSize(static_cast<BulkPodKind>(rawKind));
-                uint64_t totalBytes = 0;
-                if (!AllocationBudget::multiplyChecked(count, elemSize, totalBytes)) {
-                    st = Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", path_);
-                    break;
-                }
-                std::span<const uint8_t> dummy;
-                st = readSlice(totalBytes, dummy);
-                break;
-            }
-            case WireType::Optional: {
-                if (depth_ + 1 > options_.limits.maxDepth) {
-                    return Status::error(ErrorCode::DepthLimitExceeded, "Max depth exceeded skipping Optional", path_);
-                }
-                uint8_t hasVal = 0;
-                st = readU8(hasVal);
-                if (!st) break;
-                if (hasVal > 1) {
-                    st = Status::error(ErrorCode::InvalidFormat, "Invalid Optional tag", path_);
-                    break;
-                }
-                if (hasVal == 1) {
-                    uint8_t innerRaw = 0;
-                    st = readU8(innerRaw);
-                    if (!st) break;
-                    if (!isValidWireType(innerRaw)) {
-                        st = Status::error(ErrorCode::InvalidFormat, "Invalid inner WireType", path_);
-                        break;
-                    }
-                    ++depth_;
-                    st = skipWireValue(static_cast<WireType>(innerRaw));
-                    --depth_;
-                }
-                break;
-            }
-            case WireType::Null:
-                break;
+        if (!skipFast(wt)) {
+            return takePendingError();
         }
-        if (st && outRawSlice != nullptr) {
+        if (outRawSlice != nullptr) {
             *outRawSlice = std::span<const uint8_t>(data_ + startPos, pos_ - startPos);
         }
-        return st;
+        return Status::ok();
     }
 
     // Zero-alloc Arena helper for reading a BulkPodArray directly into Arena memory.
@@ -234,19 +165,19 @@ public:
         Status st = readU8(rawKind);
         if (!st) return st;
         if (!isValidBulkPodKind(rawKind)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", P());
         }
         uint64_t count = 0;
         st = readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds maxSequenceElements", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds maxSequenceElements", P());
         }
         const BulkPodKind srcKind = static_cast<BulkPodKind>(rawKind);
         const size_t srcElemSize = bulkPodElementSize(srcKind);
         uint64_t srcBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, srcElemSize, srcBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", P());
         }
         std::span<const uint8_t> raw;
         st = readSlice(srcBytes, raw);
@@ -254,9 +185,9 @@ public:
 
         uint64_t dstBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, sizeof(Elem), dstBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray destination overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray destination overflow", P());
         }
-        st = budget_.tryReserve(dstBytes, path_);
+        st = B().tryReserve(dstBytes, P());
         if (!st) return st;
 
         if (count == 0) {
@@ -265,7 +196,7 @@ public:
         }
         outSpan = arena.allocateArray<Elem>(static_cast<size_t>(count));
         if (outSpan.empty()) {
-            return Status::error(ErrorCode::AllocationLimitExceeded, "Arena capacity exceeded", path_);
+            return Status::error(ErrorCode::AllocationLimitExceeded, "Arena capacity exceeded", P());
         }
         return decodeBulkPodElements<Elem>(srcKind, raw, outSpan.data(), static_cast<size_t>(count));
     }
@@ -275,7 +206,12 @@ public:
     [[nodiscard]] Status readValue(WireType wireType, T& out) {
         using U = std::remove_cvref_t<T>;
 
-        if constexpr (std::is_same_v<U, bool>) {
+        if constexpr (kIsFastScalar<U>) {
+            if (!readScalarFast(wireType, out)) {
+                return takePendingError();
+            }
+            return Status::ok();
+        } else if constexpr (std::is_same_v<U, bool>) {
             return readBoolCompatible(wireType, out);
         } else if constexpr (std::is_same_v<U, int8_t> || std::is_same_v<U, int16_t> ||
                              std::is_same_v<U, int32_t> || std::is_same_v<U, int64_t>) {
@@ -300,18 +236,18 @@ public:
             return readFloatCompatible<U>(wireType, out);
         } else if constexpr (std::is_same_v<U, std::string>) {
             if (wireType != WireType::Bytes) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for string", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for string", P());
             }
             uint64_t len = 0;
             Status st = readVarUIntValue(len);
             if (!st) return st;
             if (len > options_.limits.maxStringBytes) {
-                return Status::error(ErrorCode::LimitExceeded, "String length exceeds maxStringBytes", path_);
+                return Status::error(ErrorCode::LimitExceeded, "String length exceeds maxStringBytes", P());
             }
             std::span<const uint8_t> slice;
             st = readSlice(len, slice);
             if (!st) return st;
-            st = budget_.tryReserve(len, path_);
+            st = B().tryReserve(len, P());
             if (!st) return st;
             out.assign(reinterpret_cast<const char*>(slice.data()), slice.size());
             return Status::ok();
@@ -321,12 +257,12 @@ public:
                 Status st = readVarUIntValue(len);
                 if (!st) return st;
                 if (len > options_.limits.maxSequenceElements) {
-                    return Status::error(ErrorCode::LimitExceeded, "Byte buffer exceeds maxSequenceElements", path_);
+                    return Status::error(ErrorCode::LimitExceeded, "Byte buffer exceeds maxSequenceElements", P());
                 }
                 std::span<const uint8_t> slice;
                 st = readSlice(len, slice);
                 if (!st) return st;
-                st = budget_.tryReserve(len, path_);
+                st = B().tryReserve(len, P());
                 if (!st) return st;
                 out.resize(slice.size());
                 if (!slice.empty()) {
@@ -339,7 +275,7 @@ public:
                     return readBulkPodVector(out);
                 }
             }
-            return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for byte vector", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Expected Bytes for byte vector", P());
         } else if constexpr (kIsStdVector<U>) {
             using Elem = typename U::value_type;
             if constexpr (kIsBulkPodElement<Elem>) {
@@ -349,10 +285,10 @@ public:
                 if (wireType == WireType::Sequence) {
                     return readSequenceVector(out);
                 }
-                return Status::error(ErrorCode::TypeMismatch, "Expected BulkPodArray or Sequence", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected BulkPodArray or Sequence", P());
             } else {
                 if (wireType != WireType::Sequence) {
-                    return Status::error(ErrorCode::TypeMismatch, "Expected Sequence for vector", path_);
+                    return Status::error(ErrorCode::TypeMismatch, "Expected Sequence for vector", P());
                 }
                 return readSequenceVector(out);
             }
@@ -365,36 +301,36 @@ public:
                 if (wireType == WireType::Sequence) {
                     return readSequenceArrayFixed(out);
                 }
-                return Status::error(ErrorCode::TypeMismatch, "Expected BulkPodArray or Sequence for array", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected BulkPodArray or Sequence for array", P());
             } else {
                 if (wireType != WireType::Sequence) {
-                    return Status::error(ErrorCode::TypeMismatch, "Expected Sequence for array", path_);
+                    return Status::error(ErrorCode::TypeMismatch, "Expected Sequence for array", P());
                 }
                 return readSequenceArrayFixed(out);
             }
         } else if constexpr (kIsMapLike<U>) {
             if (wireType != WireType::Map) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Map", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Map", P());
             }
             return readMap(out);
         } else if constexpr (kIsStdOptional<U>) {
             if (wireType != WireType::Optional) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Optional", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Optional", P());
             }
             return readOptional(out);
         } else if constexpr (kIsStdVariant<U>) {
             if (wireType != WireType::Variant) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Variant", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Variant", P());
             }
             return readVariant(out);
         } else if constexpr (kIsSmartPtr<U>) {
             if (wireType != WireType::Variant) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Variant for smart pointer", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Variant for smart pointer", P());
             }
             return readSmartPtr(out);
         } else if constexpr (HasTypeSchema<U>) {
             if (wireType != WireType::Struct) {
-                return Status::error(ErrorCode::TypeMismatch, "Expected Struct", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Expected Struct", P());
             }
             return readStruct(out);
         } else {
@@ -406,20 +342,28 @@ public:
     template <HasTypeSchema T>
     [[nodiscard]] Status readStruct(T& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded", P());
         }
         uint64_t byteSize = 0;
-        Status st = readVarUIntValue(byteSize);
-        if (!st) return st;
-        std::span<const uint8_t> bodySlice;
-        st = readSlice(byteSize, bodySlice);
-        if (!st) return st;
+        if (!fastVarU(byteSize)) return takePendingError();
+        if (byteSize > remaining()) {
+            return Status::error(ErrorCode::UnexpectedEof, "Slice length exceeds remaining buffer", P());
+        }
+        const std::span<const uint8_t> bodySlice(data_ + pos_, static_cast<size_t>(byteSize));
+        pos_ += static_cast<size_t>(byteSize);
+
+        if (options_.migrations == nullptr) {
+            return readStructBodyDirect(bodySlice, out);
+        }
 
         // Peek schema version to check if a migration chain is needed (Jalon 3 hook).
         size_t peekPos = 0;
         uint64_t fileVersionU64 = 0;
-        st = readVarUInt(bodySlice.data(), bodySlice.size(), peekPos, fileVersionU64, path_);
+        Status st = readVarUInt(bodySlice.data(), bodySlice.size(), peekPos, fileVersionU64, P());
         if (!st) return st;
+        if (fileVersionU64 > static_cast<uint64_t>((std::numeric_limits<SchemaVersion>::max)())) {
+            return Status::error(ErrorCode::InvalidFormat, "Struct schema version exceeds 32 bits", P());
+        }
         const SchemaVersion fileVersion = static_cast<SchemaVersion>(fileVersionU64);
 
         if (options_.migrations != nullptr && fileVersion != TypeSchema<T>::kVersion) {
@@ -438,39 +382,56 @@ public:
     [[nodiscard]] Status readStructBodyDirect(std::span<const uint8_t> bodySlice, T& out) {
         BinaryReader body = makeSubReader(bodySlice, depth_ + 1);
         uint64_t schemaVersion = 0;
-        Status st = body.readVarUIntValue(schemaVersion);
-        if (!st) return st;
-        (void)schemaVersion;
+        if (!body.fastVarU(schemaVersion)) return body.takePendingError();
+        if (schemaVersion > static_cast<uint64_t>((std::numeric_limits<SchemaVersion>::max)())) {
+            return Status::error(ErrorCode::InvalidFormat, "Struct schema version exceeds 32 bits", P());
+        }
 
         uint64_t fieldCount = 0;
-        st = body.readVarUIntValue(fieldCount);
-        if (!st) return st;
+        if (!body.fastVarU(fieldCount)) return body.takePendingError();
         if (fieldCount > options_.limits.maxStructFields) {
-            return Status::error(ErrorCode::LimitExceeded, "Struct field count exceeds maxStructFields", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Struct field count exceeds maxStructFields", P());
         }
         // Each field requires at least 3 bytes (FieldId u16 + WireType u8).
         if (fieldCount > body.remaining() / 3) {
-            return Status::error(ErrorCode::UnexpectedEof, "Declared struct fieldCount exceeds buffer size", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Declared struct fieldCount exceeds buffer size", P());
         }
 
-        // Index incoming fields by FieldId in O(N) without copying payload bytes.
-        std::vector<IncomingField> incoming;
-        incoming.reserve(static_cast<size_t>(fieldCount));
-        for (uint64_t i = 0; i < fieldCount; ++i) {
-            uint16_t fid = 0;
-            uint8_t rawWt = 0;
-            st = body.readLe16(fid);
-            if (!st) return st;
-            st = body.readU8(rawWt);
-            if (!st) return st;
+        // Index incoming fields by FieldId without copying payload bytes. Small structs (the
+        // common case) are indexed on the stack; larger ones fall back to a heap vector.
+        IncomingFields incoming(static_cast<size_t>(fieldCount));
+        bool strictlyAscending = true;
+        for (size_t i = 0; i < incoming.count; ++i) {
+            if (body.remaining() < 3) {
+                return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading struct field header", P());
+            }
+            const uint16_t fid = loadLe16(body.data_ + body.pos_);
+            const uint8_t rawWt = body.data_[body.pos_ + 2];
+            body.pos_ += 3;
+            if (fid == kInvalidFieldId) {
+                return Status::error(ErrorCode::InvalidFormat, "FieldId 0 is reserved", P());
+            }
             if (!isValidWireType(rawWt)) {
-                return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in struct field", body.path_);
+                return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in struct field", P());
             }
             const WireType wt = static_cast<WireType>(rawWt);
-            std::span<const uint8_t> rawSlice;
-            st = body.skipWireValue(wt, &rawSlice);
-            if (!st) return st;
-            incoming.push_back(IncomingField{fid, wt, rawSlice, false});
+            const size_t payloadStart = body.pos_;
+            if (!body.skipFast(wt)) return body.takePendingError();
+            if (i > 0 && fid <= incoming.data[i - 1].id) {
+                strictlyAscending = false;
+            }
+            IncomingField& f = incoming.data[i];
+            f.id = fid;
+            f.wireType = wt;
+            f.consumed = false;
+            f.offset = payloadStart;
+            f.size = body.pos_ - payloadStart;
+        }
+        if (body.remaining() != 0) {
+            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in Struct body", P());
+        }
+        if (!strictlyAscending && hasDuplicateFieldIds(incoming)) {
+            return Status::error(ErrorCode::InvalidFormat, "Duplicate FieldId in struct", P());
         }
 
         UnknownFieldsBag* unknownBag = nullptr;
@@ -478,7 +439,6 @@ public:
 
         StructReadVisitor<T> visitor(body, out, incoming, unknownBag, visitError);
         describeType<T>(visitor);
-        mergeSubBudget(body);
         if (!visitError) {
             return visitError;
         }
@@ -486,27 +446,26 @@ public:
         if (unknownBag != nullptr) {
             unknownBag->clear();
         }
-        for (const auto& f : incoming) {
+        for (size_t i = 0; i < incoming.count; ++i) {
+            const IncomingField& f = incoming.data[i];
             if (!f.consumed) {
                 if (!options_.limits.allowUnknownFields) {
                     return Status::error(
                         ErrorCode::InvalidFormat,
                         "Unknown FieldId encountered with allowUnknownFields=false",
-                        path_);
+                        P());
                 }
                 if (unknownBag != nullptr) {
-                    st = budget_.tryReserve(f.payload.size(), path_);
+                    Status st = B().tryReserve(f.size, P());
                     if (!st) return st;
                     UnknownField uf;
                     uf.id = f.id;
                     uf.wireType = f.wireType;
-                    uf.rawPayload.assign(f.payload.begin(), f.payload.end());
+                    const uint8_t* raw = body.data_ + f.offset;
+                    uf.rawPayload.assign(raw, raw + f.size);
                     unknownBag->addOrReplace(std::move(uf));
                 }
             }
-        }
-        if (body.remaining() != 0) {
-            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in Struct body", path_);
         }
         return Status::ok();
     }
@@ -536,12 +495,8 @@ public:
             fileBytes.data() + kFileHeaderSize,
             static_cast<size_t>(header.payloadSize));
 
-        if (hasFlag(header.flags, HeaderFlags::HasChecksum) && opts.limits.verifyChecksum) {
-            const uint64_t actual = xxh64(rawPayload.data(), rawPayload.size(), 0ULL);
-            if (actual != header.checksumXxh64) {
-                return Status::error(ErrorCode::ChecksumMismatch, "XXH64 payload checksum mismatch");
-            }
-        }
+        st = verifyPayloadChecksum(header, rawPayload, opts.limits);
+        if (!st) return st;
 
         std::vector<uint8_t> decompressedStorage;
         std::span<const uint8_t> bodySpan = rawPayload;
@@ -603,36 +558,135 @@ public:
         return obj;
     }
 
+    // Validates the XXH64 payload checksum. A document whose HasChecksum flag is cleared must
+    // carry a zero checksum slot, so flipping that single header bit cannot silently disable
+    // verification; ReadLimits::requireChecksum additionally rejects unchecked documents.
+    [[nodiscard]] static Status verifyPayloadChecksum(
+        const FileHeader& header,
+        std::span<const uint8_t> rawPayload,
+        const ReadLimits& limits) {
+        if (!hasFlag(header.flags, HeaderFlags::HasChecksum)) {
+            if (header.checksumXxh64 != 0) {
+                return Status::error(
+                    ErrorCode::ChecksumMismatch,
+                    "Header carries a checksum but its HasChecksum flag is cleared");
+            }
+            if (limits.requireChecksum) {
+                return Status::error(ErrorCode::ChecksumMismatch, "Document has no checksum (requireChecksum)");
+            }
+            return Status::ok();
+        }
+        if (limits.verifyChecksum) {
+            const uint64_t actual = xxh64(rawPayload.data(), rawPayload.size(), 0ULL);
+            if (actual != header.checksumXxh64) {
+                return Status::error(ErrorCode::ChecksumMismatch, "XXH64 payload checksum mismatch");
+            }
+        }
+        return Status::ok();
+    }
+
 private:
+    // Deliberately without member initializers: the inline array is filled before use and
+    // must not be zeroed for every struct read.
     struct IncomingField {
-        FieldId id = kInvalidFieldId;
-        WireType wireType = WireType::Null;
-        std::span<const uint8_t> payload;
-        bool consumed = false;
+        FieldId id;
+        WireType wireType;
+        bool consumed;
+        size_t offset; // payload offset in the struct body reader
+        size_t size;
     };
+
+    struct IncomingFields {
+        static constexpr size_t kInline = 16;
+        std::array<IncomingField, kInline> inlineStorage;
+        std::vector<IncomingField> heap;
+        IncomingField* data = nullptr;
+        size_t count = 0;
+
+        explicit IncomingFields(size_t n) : count(n) {
+            if (n <= kInline) {
+                data = inlineStorage.data();
+            } else {
+                heap.resize(n);
+                data = heap.data();
+            }
+        }
+        IncomingFields(const IncomingFields&) = delete;
+        IncomingFields& operator=(const IncomingFields&) = delete;
+    };
+
+    [[nodiscard]] static bool hasDuplicateFieldIds(const IncomingFields& incoming) {
+        if (incoming.count <= 32) {
+            for (size_t i = 1; i < incoming.count; ++i) {
+                for (size_t j = 0; j < i; ++j) {
+                    if (incoming.data[i].id == incoming.data[j].id) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        std::vector<FieldId> ids(incoming.count);
+        for (size_t i = 0; i < incoming.count; ++i) {
+            ids[i] = incoming.data[i].id;
+        }
+        std::sort(ids.begin(), ids.end());
+        return std::adjacent_find(ids.begin(), ids.end()) != ids.end();
+    }
+
+    // Reads `wt` from exactly the bytes [offset, offset + size) of this reader (already
+    // validated by skipFast) in place, without creating a sub-reader. Errors go to
+    // pendingError_.
+    template <typename MemberT>
+    [[nodiscard]] bool readFieldPayload(WireType wt, size_t offset, size_t size, MemberT& dst) {
+        const size_t savedPos = pos_;
+        const size_t savedSize = size_;
+        const size_t end = offset + size;
+        pos_ = offset;
+        size_ = end;
+        bool ok = false;
+        if constexpr (kIsFastScalar<MemberT>) {
+            ok = readScalarFast(wt, dst);
+        } else {
+            Status st = readValue(wt, dst);
+            ok = st.isOk();
+            if (!ok) {
+                pendingError_ = std::move(st);
+            }
+        }
+        if (ok && pos_ != end) {
+            ok = failFast(ErrorCode::InvalidFormat, "Field payload not fully consumed");
+        }
+        size_ = savedSize;
+        pos_ = savedPos;
+        return ok;
+    }
 
     template <typename T>
     struct StructReadVisitor : SchemaVisitorBase<StructReadVisitor<T>> {
+        static constexpr bool kLightweightFieldMeta = true;
+
         BinaryReader& body;
         T& out;
-        std::vector<IncomingField>& incoming;
+        IncomingFields& incoming;
         UnknownFieldsBag*& unknownBag;
         Status& visitError;
+        size_t cursor = 0;
 
         StructReadVisitor(
             BinaryReader& b,
             T& o,
-            std::vector<IncomingField>& inc,
+            IncomingFields& inc,
             UnknownFieldsBag*& bag,
             Status& err)
             : body(b), out(o), incoming(inc), unknownBag(bag), visitError(err) {}
 
         template <typename Owner, typename MemberT>
-        void onField(FieldMeta& meta, MemberT Owner::* ptr, const MemberT* defaultVal) {
+        void onField(const FieldInfo& info, MemberT Owner::* ptr, const MemberT* defaultVal) {
             if (!visitError.isOk()) {
                 return;
             }
-            if (hasFlag(meta.flags, FieldFlags::Transient)) {
+            if (hasFlag(info.flags, FieldFlags::Transient)) {
                 if constexpr (std::is_copy_assignable_v<MemberT>) {
                     if (defaultVal != nullptr) {
                         out.*ptr = *defaultVal;
@@ -640,18 +694,28 @@ private:
                 }
                 return;
             }
-            for (auto& f : incoming) {
-                if (f.id == meta.id) {
-                    f.consumed = true;
-                    FieldPathScope scope(body.path_, meta.name);
-                    BinaryReader fieldReader = body.makeSubReader(f.payload, body.depth_);
-                    Status rst = fieldReader.readValue(f.wireType, out.*ptr);
-                    body.mergeSubBudget(fieldReader);
-                    if (!rst) {
-                        visitError = std::move(rst);
+            IncomingField* match = nullptr;
+            // Fields are normally stored in ascending id order and declared in the same order,
+            // so the next field is almost always the one we are looking for.
+            if (cursor < incoming.count && incoming.data[cursor].id == info.id) {
+                match = &incoming.data[cursor++];
+            } else {
+                for (size_t i = 0; i < incoming.count; ++i) {
+                    if (incoming.data[i].id == info.id) {
+                        match = &incoming.data[i];
+                        cursor = i + 1;
+                        break;
                     }
-                    return;
                 }
+            }
+            if (match != nullptr) {
+                match->consumed = true;
+                if (!body.readFieldPayload(match->wireType, match->offset, match->size, out.*ptr)) {
+                    Status rst = body.takePendingError();
+                    prependStatusPathField(rst, info.name);
+                    visitError = std::move(rst);
+                }
+                return;
             }
             // Field absent in older stream -> apply schema default value if provided.
             if constexpr (std::is_copy_assignable_v<MemberT>) {
@@ -694,7 +758,7 @@ private:
             out = (v != 0);
             return Status::ok();
         }
-        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for bool", path_);
+        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for bool", P());
     }
 
     template <typename IntT>
@@ -708,27 +772,27 @@ private:
             Status st = readVarUIntValue(u);
             if (!st) return st;
             if (!checkedUInt64ToInt64(u, wide)) {
-                return Status::error(ErrorCode::TypeMismatch, "Unsigned integer overflows signed int64", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Unsigned integer overflows signed int64", P());
             }
         } else if (wt == WireType::Fixed32) {
             uint32_t bits = 0;
             Status st = readLe32(bits);
             if (!st) return st;
             if (!checkedDoubleToInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
-                return Status::error(ErrorCode::TypeMismatch, "Float out of range for signed integer", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Float out of range for signed integer", P());
             }
         } else if (wt == WireType::Fixed64) {
             uint64_t bits = 0;
             Status st = readLe64(bits);
             if (!st) return st;
             if (!checkedDoubleToInt64(leBitsToDouble(bits), wide, false)) {
-                return Status::error(ErrorCode::TypeMismatch, "Double out of range for signed integer", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Double out of range for signed integer", P());
             }
         } else {
-            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for signed int", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for signed int", P());
         }
         if (!checkedNarrowSigned<IntT>(wide, out)) {
-            return Status::error(ErrorCode::TypeMismatch, "Signed integer out of range for target type", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Signed integer out of range for target type", P());
         }
         return Status::ok();
     }
@@ -744,7 +808,7 @@ private:
             Status st = readVarSIntValue(v);
             if (!st) return st;
             if (v < 0) {
-                return Status::error(ErrorCode::TypeMismatch, "Negative value cannot promote to unsigned int", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Negative value cannot promote to unsigned int", P());
             }
             wide = static_cast<uint64_t>(v);
         } else if (wt == WireType::Fixed32) {
@@ -752,20 +816,20 @@ private:
             Status st = readLe32(bits);
             if (!st) return st;
             if (!checkedDoubleToUInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
-                return Status::error(ErrorCode::TypeMismatch, "Float out of range for unsigned integer", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Float out of range for unsigned integer", P());
             }
         } else if (wt == WireType::Fixed64) {
             uint64_t bits = 0;
             Status st = readLe64(bits);
             if (!st) return st;
             if (!checkedDoubleToUInt64(leBitsToDouble(bits), wide, false)) {
-                return Status::error(ErrorCode::TypeMismatch, "Double out of range for unsigned integer", path_);
+                return Status::error(ErrorCode::TypeMismatch, "Double out of range for unsigned integer", P());
             }
         } else {
-            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for unsigned int", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for unsigned int", P());
         }
         if (!checkedNarrowUnsigned<UIntT>(wide, out)) {
-            return Status::error(ErrorCode::TypeMismatch, "Unsigned integer out of range for target type", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Unsigned integer out of range for target type", P());
         }
         return Status::ok();
     }
@@ -786,7 +850,7 @@ private:
             const double d = leBitsToDouble(bits);
             if constexpr (std::is_same_v<FloatT, float>) {
                 if (!checkedDoubleToFloat(d, out)) {
-                    return Status::error(ErrorCode::TypeMismatch, "Double overflows float32", path_);
+                    return Status::error(ErrorCode::TypeMismatch, "Double overflows float32", P());
                 }
             } else {
                 out = d;
@@ -807,7 +871,7 @@ private:
             out = static_cast<FloatT>(v);
             return Status::ok();
         }
-        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for floating-point", path_);
+        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for floating-point", P());
     }
 
     template <typename SrcVal, typename DstElem>
@@ -863,55 +927,55 @@ private:
             case BulkPodKind::U8:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(src[i], dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U8 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U8 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::I8:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(static_cast<int8_t>(src[i]), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I8 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I8 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::U16:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(loadLe16(src + i * 2), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U16 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U16 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::I16:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(static_cast<int16_t>(loadLe16(src + i * 2)), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I16 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I16 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::U32:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(loadLe32(src + i * 4), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U32 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U32 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::I32:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(static_cast<int32_t>(loadLe32(src + i * 4)), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I32 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I32 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::U64:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(loadLe64(src + i * 8), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U64 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U64 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::I64:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(static_cast<int64_t>(loadLe64(src + i * 8)), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I64 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I64 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::F32:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(leBitsToFloat(loadLe32(src + i * 4)), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F32 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F32 conversion out of range", P());
                 return Status::ok();
             case BulkPodKind::F64:
                 for (size_t i = 0; i < count; ++i)
                     if (!checkedBulkConvert(leBitsToDouble(loadLe64(src + i * 8)), dst[i]))
-                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F64 conversion out of range", path_);
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F64 conversion out of range", P());
                 return Status::ok();
         }
-        return Status::error(ErrorCode::InvalidFormat, "Unknown BulkPodKind", path_);
+        return Status::error(ErrorCode::InvalidFormat, "Unknown BulkPodKind", P());
     }
 
     template <typename Elem>
@@ -920,19 +984,19 @@ private:
         Status st = readU8(rawKind);
         if (!st) return st;
         if (!isValidBulkPodKind(rawKind)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", P());
         }
         uint64_t count = 0;
         st = readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds maxSequenceElements", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds maxSequenceElements", P());
         }
         const BulkPodKind srcKind = static_cast<BulkPodKind>(rawKind);
         const size_t srcElemSize = bulkPodElementSize(srcKind);
         uint64_t srcBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, srcElemSize, srcBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", P());
         }
         std::span<const uint8_t> raw;
         st = readSlice(srcBytes, raw);
@@ -940,9 +1004,9 @@ private:
 
         uint64_t dstBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, sizeof(Elem), dstBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray allocation overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray allocation overflow", P());
         }
-        st = budget_.tryReserve(dstBytes, path_);
+        st = B().tryReserve(dstBytes, P());
         if (!st) return st;
 
         out.resize(static_cast<size_t>(count));
@@ -958,19 +1022,19 @@ private:
         Status st = readU8(rawKind);
         if (!st) return st;
         if (!isValidBulkPodKind(rawKind)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPodKind", P());
         }
         uint64_t count = 0;
         st = readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds limit", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray count exceeds limit", P());
         }
         const BulkPodKind srcKind = static_cast<BulkPodKind>(rawKind);
         const size_t srcElemSize = bulkPodElementSize(srcKind);
         uint64_t srcBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, srcElemSize, srcBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow", P());
         }
         std::span<const uint8_t> raw;
         st = readSlice(srcBytes, raw);
@@ -987,7 +1051,7 @@ private:
     template <typename Elem>
     [[nodiscard]] Status readSequenceVector(std::vector<Elem>& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Sequence", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Sequence", P());
         }
         uint64_t byteSize = 0;
         Status st = readVarUIntValue(byteSize);
@@ -1001,40 +1065,49 @@ private:
         st = sub.readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "Sequence count exceeds maxSequenceElements", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Sequence count exceeds maxSequenceElements", P());
         }
         uint8_t rawElemWt = 0;
         st = sub.readU8(rawElemWt);
         if (!st) return st;
         if (!isValidWireType(rawElemWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid element WireType in Sequence", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid element WireType in Sequence", P());
         }
         const WireType elemWt = static_cast<WireType>(rawElemWt);
-        if (elemWt != WireType::Null && count > sub.remaining()) {
-            return Status::error(ErrorCode::UnexpectedEof, "Sequence element count exceeds remaining bytes", path_);
+        if (elemWt == WireType::Null && count > 0) {
+            // No supported element type decodes from Null; rejecting here also prevents a
+            // ~10-byte input from forcing a huge zero-filled allocation.
+            return Status::error(ErrorCode::TypeMismatch, "Null element WireType in Sequence", P());
+        }
+        if (count > sub.remaining()) {
+            return Status::error(ErrorCode::UnexpectedEof, "Sequence element count exceeds remaining bytes", P());
         }
         uint64_t reserveBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, sizeof(Elem), reserveBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "Sequence allocation overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Sequence allocation overflow", P());
         }
-        st = sub.budget_.tryReserve(reserveBytes, path_);
+        st = sub.B().tryReserve(reserveBytes, P());
         if (!st) return st;
 
         out.clear();
         out.resize(static_cast<size_t>(count));
         for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
-            FieldPathScope scope(sub.path_, i);
             st = sub.readValue(elemWt, out[i]);
-            if (!st) return st;
+            if (!st) {
+                prependStatusPathIndex(st, i);
+                return st;
+            }
         }
-        mergeSubBudget(sub);
+        if (sub.remaining() != 0) {
+            return trailingBytesError("Trailing unconsumed bytes in Sequence");
+        }
         return Status::ok();
     }
 
     template <typename Elem, size_t N>
     [[nodiscard]] Status readSequenceArrayFixed(std::array<Elem, N>& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Array", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Array", P());
         }
         uint64_t byteSize = 0;
         Status st = readVarUIntValue(byteSize);
@@ -1048,41 +1121,45 @@ private:
         st = sub.readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "Array sequence count exceeds limit", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Array sequence count exceeds limit", P());
         }
         uint8_t rawElemWt = 0;
         st = sub.readU8(rawElemWt);
         if (!st) return st;
         if (!isValidWireType(rawElemWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid element WireType in Array", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid element WireType in Array", P());
         }
         const WireType elemWt = static_cast<WireType>(rawElemWt);
         if (elemWt == WireType::Null && count > 0) {
-            return Status::error(ErrorCode::TypeMismatch, "Null element WireType in fixed array Sequence", path_);
+            return Status::error(ErrorCode::TypeMismatch, "Null element WireType in fixed array Sequence", P());
         }
         if (count > sub.remaining()) {
-            return Status::error(ErrorCode::UnexpectedEof, "Array sequence element count exceeds remaining bytes", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Array sequence element count exceeds remaining bytes", P());
         }
         for (size_t i = 0; i < N; ++i) {
             out[i] = Elem{};
         }
         for (uint64_t i = 0; i < count; ++i) {
             if (i < N) {
-                FieldPathScope scope(sub.path_, static_cast<size_t>(i));
                 st = sub.readValue(elemWt, out[static_cast<size_t>(i)]);
             } else {
                 st = sub.skipWireValue(elemWt);
             }
-            if (!st) return st;
+            if (!st) {
+                prependStatusPathIndex(st, static_cast<size_t>(i));
+                return st;
+            }
         }
-        mergeSubBudget(sub);
+        if (sub.remaining() != 0) {
+            return trailingBytesError("Trailing unconsumed bytes in Array");
+        }
         return Status::ok();
     }
 
     template <typename MapT>
     [[nodiscard]] Status readMap(MapT& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Map", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Map", P());
         }
         uint64_t byteSize = 0;
         Status st = readVarUIntValue(byteSize);
@@ -1096,7 +1173,7 @@ private:
         st = sub.readVarUIntValue(count);
         if (!st) return st;
         if (count > options_.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "Map entry count exceeds limit", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Map entry count exceeds limit", P());
         }
         uint8_t rawKeyWt = 0, rawValWt = 0;
         st = sub.readU8(rawKeyWt);
@@ -1104,39 +1181,46 @@ private:
         st = sub.readU8(rawValWt);
         if (!st) return st;
         if (!isValidWireType(rawKeyWt) || !isValidWireType(rawValWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in Map", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in Map", P());
         }
         if (count > sub.remaining() / 2) {
-            return Status::error(ErrorCode::UnexpectedEof, "Map entry count exceeds remaining bytes", path_);
+            return Status::error(ErrorCode::UnexpectedEof, "Map entry count exceeds remaining bytes", P());
         }
         using KeyT = typename MapT::key_type;
         using ValT = typename MapT::mapped_type;
         uint64_t reserveBytes = 0;
         if (!AllocationBudget::multiplyChecked(count, sizeof(KeyT) + sizeof(ValT), reserveBytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "Map allocation overflow", path_);
+            return Status::error(ErrorCode::LimitExceeded, "Map allocation overflow", P());
         }
-        st = sub.budget_.tryReserve(reserveBytes, path_);
+        st = sub.B().tryReserve(reserveBytes, P());
         if (!st) return st;
 
         out.clear();
         for (uint64_t i = 0; i < count; ++i) {
-            FieldPathScope scope(sub.path_, static_cast<size_t>(i));
             KeyT k{};
             ValT v{};
             st = sub.readValue(static_cast<WireType>(rawKeyWt), k);
-            if (!st) return st;
-            st = sub.readValue(static_cast<WireType>(rawValWt), v);
-            if (!st) return st;
-            out.emplace(std::move(k), std::move(v));
+            if (st) {
+                st = sub.readValue(static_cast<WireType>(rawValWt), v);
+            }
+            if (!st) {
+                prependStatusPathIndex(st, static_cast<size_t>(i));
+                return st;
+            }
+            if (!out.emplace(std::move(k), std::move(v)).second) {
+                return Status::error(ErrorCode::InvalidFormat, "Duplicate key in Map", P());
+            }
         }
-        mergeSubBudget(sub);
+        if (sub.remaining() != 0) {
+            return trailingBytesError("Trailing unconsumed bytes in Map");
+        }
         return Status::ok();
     }
 
     template <typename Inner>
     [[nodiscard]] Status readOptional(std::optional<Inner>& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Optional", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Optional", P());
         }
         uint8_t hasValue = 0;
         Status st = readU8(hasValue);
@@ -1146,13 +1230,13 @@ private:
             return Status::ok();
         }
         if (hasValue != 1) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid Optional presence byte", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid Optional presence byte", P());
         }
         uint8_t rawWt = 0;
         st = readU8(rawWt);
         if (!st) return st;
         if (!isValidWireType(rawWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType inside Optional", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType inside Optional", P());
         }
         ++depth_;
         Inner val{};
@@ -1191,7 +1275,7 @@ private:
     template <typename... Ts>
     [[nodiscard]] Status readVariant(std::variant<Ts...>& out) {
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Variant", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in Variant", P());
         }
         uint64_t byteSize = 0;
         Status st = readVarUIntValue(byteSize);
@@ -1208,10 +1292,13 @@ private:
         if (altId == kInvalidTypeId) {
             constexpr bool kHasMonostate = (std::is_same_v<Ts, std::monostate> || ...);
             if constexpr (kHasMonostate) {
+                if (sub.remaining() != 0) {
+                    return trailingBytesError("Trailing unconsumed bytes in Variant");
+                }
                 out = std::monostate{};
                 return Status::ok();
             } else {
-                return Status::error(ErrorCode::InvalidFormat, "Null Variant with non-monostate variant", path_);
+                return Status::error(ErrorCode::InvalidFormat, "Null Variant with non-monostate variant", P());
             }
         }
 
@@ -1219,15 +1306,17 @@ private:
         st = sub.readU8(rawWt);
         if (!st) return st;
         if (!isValidWireType(rawWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in Variant", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in Variant", P());
         }
 
         bool matched = false;
         st = readVariantAlternative<0>(altId, static_cast<WireType>(rawWt), sub, out, matched);
-        mergeSubBudget(sub);
         if (!st) return st;
         if (!matched) {
-            return Status::error(ErrorCode::UnknownType, "Unknown Variant alternative TypeId", path_);
+            return Status::error(ErrorCode::UnknownType, "Unknown Variant alternative TypeId", P());
+        }
+        if (sub.remaining() != 0) {
+            return trailingBytesError("Trailing unconsumed bytes in Variant");
         }
         return Status::ok();
     }
@@ -1236,7 +1325,7 @@ private:
     [[nodiscard]] Status readSmartPtr(PtrT& out) {
         using Elem = typename PtrT::element_type;
         if (depth_ + 1 > options_.limits.maxDepth) {
-            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in pointer", path_);
+            return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in pointer", P());
         }
         uint64_t byteSize = 0;
         Status st = readVarUIntValue(byteSize);
@@ -1251,6 +1340,9 @@ private:
         if (!st) return st;
 
         if (concreteId == kInvalidTypeId) {
+            if (sub.remaining() != 0) {
+                return trailingBytesError("Trailing unconsumed bytes in pointer");
+            }
             out.reset();
             return Status::ok();
         }
@@ -1259,7 +1351,7 @@ private:
         st = sub.readU8(rawWt);
         if (!st) return st;
         if (!isValidWireType(rawWt)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in pointer", path_);
+            return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in pointer", P());
         }
 
         if constexpr (std::is_polymorphic_v<Elem>) {
@@ -1270,26 +1362,30 @@ private:
                 return Status::error(
                     ErrorCode::UnknownType,
                     "Polymorphic derived type missing binary reader binding",
-                    path_);
+                    P());
             }
             if constexpr (kIsStdUniquePtr<PtrT>) {
                 auto obj = reg.createUniqueDerived<Elem>(concreteId, typeIdOf<Elem>());
                 if (!obj) {
-                    return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", path_);
+                    return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", P());
                 }
                 st = binding->binaryRead(sub, obj.get());
-                mergeSubBudget(sub);
                 if (!st) return st;
+                if (sub.remaining() != 0) {
+                    return trailingBytesError("Trailing unconsumed bytes in pointer");
+                }
                 out = std::move(obj);
                 return Status::ok();
             } else {
                 auto obj = reg.createSharedDerived<Elem>(concreteId, typeIdOf<Elem>());
                 if (!obj) {
-                    return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", path_);
+                    return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", P());
                 }
                 st = binding->binaryRead(sub, obj.get());
-                mergeSubBudget(sub);
                 if (!st) return st;
+                if (sub.remaining() != 0) {
+                    return trailingBytesError("Trailing unconsumed bytes in pointer");
+                }
                 out = std::move(obj);
                 return Status::ok();
             }
@@ -1297,19 +1393,301 @@ private:
             if constexpr (kIsStdUniquePtr<PtrT>) {
                 auto obj = std::make_unique<Elem>();
                 st = sub.readValue(static_cast<WireType>(rawWt), *obj);
-                mergeSubBudget(sub);
                 if (!st) return st;
+                if (sub.remaining() != 0) {
+                    return trailingBytesError("Trailing unconsumed bytes in pointer");
+                }
                 out = std::move(obj);
                 return Status::ok();
             } else {
                 auto obj = std::make_shared<Elem>();
                 st = sub.readValue(static_cast<WireType>(rawWt), *obj);
-                mergeSubBudget(sub);
                 if (!st) return st;
+                if (sub.remaining() != 0) {
+                    return trailingBytesError("Trailing unconsumed bytes in pointer");
+                }
                 out = std::move(obj);
                 return Status::ok();
             }
         }
+    }
+
+    // ---- allocation-free fast primitives --------------------------------------------------
+    // They return false on failure and park the error in pendingError_, so the success path
+    // never constructs a Status.
+    template <typename U>
+    static constexpr bool kIsFastScalar =
+        std::is_same_v<U, bool> || std::is_same_v<U, int8_t> || std::is_same_v<U, int16_t> ||
+        std::is_same_v<U, int32_t> || std::is_same_v<U, int64_t> || std::is_same_v<U, uint8_t> ||
+        std::is_same_v<U, uint16_t> || std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t> ||
+        std::is_same_v<U, float> || std::is_same_v<U, double> || std::is_enum_v<U>;
+
+    bool failFast(ErrorCode code, const char* message) {
+        pendingError_ = Status::error(code, message, P());
+        return false;
+    }
+
+    [[nodiscard]] Status takePendingError() {
+        Status st = std::move(pendingError_);
+        if (st.isOk()) {
+            st = Status::error(ErrorCode::InternalError, "Missing reader error detail", P());
+        }
+        pendingError_ = Status::ok();
+        return st;
+    }
+
+    bool fastVarU(uint64_t& out) {
+        if (pos_ < size_ && data_[pos_] < 0x80U) {
+            out = data_[pos_++];
+            return true;
+        }
+        uint64_t result = 0;
+        unsigned int shift = 0;
+        for (unsigned int i = 0; i < 10; ++i) {
+            if (pos_ >= size_) {
+                return failFast(ErrorCode::UnexpectedEof, "Unexpected EOF reading VarUInt");
+            }
+            const uint8_t byte = data_[pos_++];
+            if (i == 9 && (byte & 0xFEU) != 0) {
+                return failFast(ErrorCode::InvalidFormat, "VarUInt overflow (>64 bits)");
+            }
+            result |= static_cast<uint64_t>(byte & 0x7FU) << shift;
+            if ((byte & 0x80U) == 0) {
+                out = result;
+                return true;
+            }
+            shift += 7U;
+        }
+        return failFast(ErrorCode::InvalidFormat, "Unterminated VarUInt");
+    }
+
+    bool fastVarS(int64_t& out) {
+        uint64_t encoded = 0;
+        if (!fastVarU(encoded)) {
+            return false;
+        }
+        out = zigzagDecode(encoded);
+        return true;
+    }
+
+    bool fastU8(uint8_t& out) {
+        if (pos_ >= size_) {
+            return failFast(ErrorCode::UnexpectedEof, "Unexpected EOF reading u8");
+        }
+        out = data_[pos_++];
+        return true;
+    }
+
+    bool fastLe32(uint32_t& out) {
+        if (size_ - pos_ < 4) {
+            return failFast(ErrorCode::UnexpectedEof, "Unexpected EOF reading u32");
+        }
+        out = loadLe32(data_ + pos_);
+        pos_ += 4;
+        return true;
+    }
+
+    bool fastLe64(uint64_t& out) {
+        if (size_ - pos_ < 8) {
+            return failFast(ErrorCode::UnexpectedEof, "Unexpected EOF reading u64");
+        }
+        out = loadLe64(data_ + pos_);
+        pos_ += 8;
+        return true;
+    }
+
+    bool fastSkipBytes(uint64_t len) {
+        if (len > size_ - pos_) {
+            return failFast(ErrorCode::UnexpectedEof, "Slice length exceeds remaining buffer");
+        }
+        pos_ += static_cast<size_t>(len);
+        return true;
+    }
+
+    bool skipFast(WireType wt) {
+        switch (wt) {
+            case WireType::VarIntUnsigned:
+            case WireType::VarIntSigned: {
+                uint64_t dummy = 0;
+                return fastVarU(dummy);
+            }
+            case WireType::Fixed32:
+                return fastSkipBytes(4);
+            case WireType::Fixed64:
+                return fastSkipBytes(8);
+            case WireType::Bytes:
+            case WireType::Struct:
+            case WireType::Sequence:
+            case WireType::Map:
+            case WireType::Variant: {
+                uint64_t len = 0;
+                return fastVarU(len) && fastSkipBytes(len);
+            }
+            case WireType::BulkPodArray: {
+                uint8_t rawKind = 0;
+                if (!fastU8(rawKind)) return false;
+                if (!isValidBulkPodKind(rawKind)) {
+                    return failFast(ErrorCode::InvalidFormat, "Invalid BulkPodKind");
+                }
+                uint64_t count = 0;
+                if (!fastVarU(count)) return false;
+                const size_t elemSize = bulkPodElementSize(static_cast<BulkPodKind>(rawKind));
+                uint64_t totalBytes = 0;
+                if (!AllocationBudget::multiplyChecked(count, elemSize, totalBytes)) {
+                    return failFast(ErrorCode::LimitExceeded, "BulkPodArray byte size overflow");
+                }
+                return fastSkipBytes(totalBytes);
+            }
+            case WireType::Optional: {
+                if (depth_ + 1 > options_.limits.maxDepth) {
+                    return failFast(ErrorCode::DepthLimitExceeded, "Max depth exceeded skipping Optional");
+                }
+                uint8_t hasVal = 0;
+                if (!fastU8(hasVal)) return false;
+                if (hasVal > 1) {
+                    return failFast(ErrorCode::InvalidFormat, "Invalid Optional tag");
+                }
+                if (hasVal == 0) {
+                    return true;
+                }
+                uint8_t innerRaw = 0;
+                if (!fastU8(innerRaw)) return false;
+                if (!isValidWireType(innerRaw)) {
+                    return failFast(ErrorCode::InvalidFormat, "Invalid inner WireType");
+                }
+                ++depth_;
+                const bool ok = skipFast(static_cast<WireType>(innerRaw));
+                --depth_;
+                return ok;
+            }
+            case WireType::Null:
+                return true;
+        }
+        return failFast(ErrorCode::InvalidFormat, "Invalid WireType");
+    }
+
+    // Scalar decode with the same promotion rules as readValue (bool <- varint, int <- any
+    // varint/float with range checks, float <- float/double/varint).
+    template <typename U>
+    bool readScalarFast(WireType wt, U& out) {
+        if constexpr (std::is_same_v<U, bool>) {
+            uint64_t v = 0;
+            if (wt == WireType::VarIntUnsigned || wt == WireType::VarIntSigned) {
+                if (!fastVarU(v)) return false;
+                out = (v != 0);
+                return true;
+            }
+            return failFast(ErrorCode::TypeMismatch, "Incompatible WireType for bool");
+        } else if constexpr (std::is_enum_v<U>) {
+            using Under = std::underlying_type_t<U>;
+            Under raw{};
+            if (!readScalarFast(wt, raw)) return false;
+            out = static_cast<U>(raw);
+            return true;
+        } else if constexpr (std::is_floating_point_v<U>) {
+            if (wt == WireType::Fixed32) {
+                uint32_t bits = 0;
+                if (!fastLe32(bits)) return false;
+                out = static_cast<U>(leBitsToFloat(bits));
+                return true;
+            }
+            if (wt == WireType::Fixed64) {
+                uint64_t bits = 0;
+                if (!fastLe64(bits)) return false;
+                const double d = leBitsToDouble(bits);
+                if constexpr (std::is_same_v<U, float>) {
+                    if (!checkedDoubleToFloat(d, out)) {
+                        return failFast(ErrorCode::TypeMismatch, "Double overflows float32");
+                    }
+                } else {
+                    out = d;
+                }
+                return true;
+            }
+            if (wt == WireType::VarIntSigned) {
+                int64_t v = 0;
+                if (!fastVarS(v)) return false;
+                out = static_cast<U>(v);
+                return true;
+            }
+            if (wt == WireType::VarIntUnsigned) {
+                uint64_t v = 0;
+                if (!fastVarU(v)) return false;
+                out = static_cast<U>(v);
+                return true;
+            }
+            return failFast(ErrorCode::TypeMismatch, "Incompatible WireType for floating-point");
+        } else if constexpr (std::is_signed_v<U>) {
+            int64_t wide = 0;
+            if (wt == WireType::VarIntSigned) {
+                if (!fastVarS(wide)) return false;
+            } else if (wt == WireType::VarIntUnsigned) {
+                uint64_t u = 0;
+                if (!fastVarU(u)) return false;
+                if (!checkedUInt64ToInt64(u, wide)) {
+                    return failFast(ErrorCode::TypeMismatch, "Unsigned integer overflows signed int64");
+                }
+            } else if (wt == WireType::Fixed32) {
+                uint32_t bits = 0;
+                if (!fastLe32(bits)) return false;
+                if (!checkedDoubleToInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
+                    return failFast(ErrorCode::TypeMismatch, "Float out of range for signed integer");
+                }
+            } else if (wt == WireType::Fixed64) {
+                uint64_t bits = 0;
+                if (!fastLe64(bits)) return false;
+                if (!checkedDoubleToInt64(leBitsToDouble(bits), wide, false)) {
+                    return failFast(ErrorCode::TypeMismatch, "Double out of range for signed integer");
+                }
+            } else {
+                return failFast(ErrorCode::TypeMismatch, "Incompatible WireType for signed int");
+            }
+            if (!checkedNarrowSigned<U>(wide, out)) {
+                return failFast(ErrorCode::TypeMismatch, "Signed integer out of range for target type");
+            }
+            return true;
+        } else {
+            uint64_t wide = 0;
+            if (wt == WireType::VarIntUnsigned) {
+                if (!fastVarU(wide)) return false;
+            } else if (wt == WireType::VarIntSigned) {
+                int64_t v = 0;
+                if (!fastVarS(v)) return false;
+                if (v < 0) {
+                    return failFast(ErrorCode::TypeMismatch, "Negative value cannot promote to unsigned int");
+                }
+                wide = static_cast<uint64_t>(v);
+            } else if (wt == WireType::Fixed32) {
+                uint32_t bits = 0;
+                if (!fastLe32(bits)) return false;
+                if (!checkedDoubleToUInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
+                    return failFast(ErrorCode::TypeMismatch, "Float out of range for unsigned integer");
+                }
+            } else if (wt == WireType::Fixed64) {
+                uint64_t bits = 0;
+                if (!fastLe64(bits)) return false;
+                if (!checkedDoubleToUInt64(leBitsToDouble(bits), wide, false)) {
+                    return failFast(ErrorCode::TypeMismatch, "Double out of range for unsigned integer");
+                }
+            } else {
+                return failFast(ErrorCode::TypeMismatch, "Incompatible WireType for unsigned int");
+            }
+            if (!checkedNarrowUnsigned<U>(wide, out)) {
+                return failFast(ErrorCode::TypeMismatch, "Unsigned integer out of range for target type");
+            }
+            return true;
+        }
+    }
+
+    [[nodiscard]] FieldPath& P() noexcept { return sharedPath_ != nullptr ? *sharedPath_ : path_; }
+    [[nodiscard]] const FieldPath& P() const noexcept { return sharedPath_ != nullptr ? *sharedPath_ : path_; }
+    [[nodiscard]] AllocationBudget& B() noexcept { return sharedBudget_ != nullptr ? *sharedBudget_ : budget_; }
+    [[nodiscard]] const AllocationBudget& B() const noexcept {
+        return sharedBudget_ != nullptr ? *sharedBudget_ : budget_;
+    }
+
+    [[nodiscard]] Status trailingBytesError(const char* what) const {
+        return Status::error(ErrorCode::InvalidFormat, what, P());
     }
 
     const uint8_t* data_ = nullptr;
@@ -1318,6 +1696,9 @@ private:
     ReadOptions options_;
     AllocationBudget budget_;
     FieldPath path_;
+    FieldPath* sharedPath_ = nullptr;
+    AllocationBudget* sharedBudget_ = nullptr;
+    Status pendingError_;
     uint32_t depth_ = 0;
 };
 

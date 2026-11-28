@@ -155,6 +155,9 @@ Result<SchemaTable> SchemaTable::decode(std::span<const uint8_t> bytes, const Re
             if (!isValidWireType(rawWt)) {
                 return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in SchemaTable");
             }
+            if (rawVk > static_cast<uint8_t>(ValueKind::PolymorphicPtr)) {
+                return Status::error(ErrorCode::InvalidFormat, "Invalid ValueKind in SchemaTable");
+            }
             fe.wireType = static_cast<WireType>(rawWt);
             fe.valueKind = static_cast<ValueKind>(rawVk);
             fe.fieldTypeId = loadLe64(data + pos);
@@ -184,6 +187,9 @@ Result<SchemaTable> SchemaTable::decode(std::span<const uint8_t> bytes, const Re
             entry.fields.push_back(std::move(fe));
         }
         table.types.push_back(std::move(entry));
+    }
+    if (pos != size) {
+        return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in SchemaTable");
     }
 
     return table;

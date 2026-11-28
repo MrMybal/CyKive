@@ -168,14 +168,17 @@ private:
                             return Status::error(ErrorCode::JsonParseError, "Invalid \\uXXXX escape");
                         }
                         pos_ += 4;
+                        if (cp >= 0xDC00U && cp <= 0xDFFFU) {
+                            return Status::error(ErrorCode::JsonParseError, "Unpaired low surrogate in JSON \\u escape");
+                        }
                         if (cp >= 0xD800U && cp <= 0xDBFFU) {
-                            if (pos_ + 6 <= text_.size() && text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
-                                uint32_t low = 0;
-                                if (parseHex4(text_, pos_ + 2, low) && low >= 0xDC00U && low <= 0xDFFFU) {
-                                    pos_ += 6;
-                                    cp = 0x10000U + (((cp - 0xD800U) << 10U) | (low - 0xDC00U));
-                                }
+                            uint32_t low = 0;
+                            if (pos_ + 6 > text_.size() || text_[pos_] != '\\' || text_[pos_ + 1] != 'u' ||
+                                !parseHex4(text_, pos_ + 2, low) || low < 0xDC00U || low > 0xDFFFU) {
+                                return Status::error(ErrorCode::JsonParseError, "Unpaired high surrogate in JSON \\u escape");
                             }
+                            pos_ += 6;
+                            cp = 0x10000U + (((cp - 0xD800U) << 10U) | (low - 0xDC00U));
                         }
                         appendUtf8(out, cp);
                         break;
@@ -183,6 +186,15 @@ private:
                     default:
                         return Status::error(ErrorCode::JsonParseError, "Unknown escape sequence in JSON");
                 }
+            } else if (c >= 0x80U) {
+                // Raw (unescaped) non-ASCII bytes must form one well-formed UTF-8 sequence.
+                const size_t seqStart = pos_ - 1;
+                const size_t len = utf8SequenceLengthAt(text_, seqStart);
+                if (len == 0) {
+                    return Status::error(ErrorCode::JsonParseError, "Invalid UTF-8 in JSON string");
+                }
+                out.append(text_.substr(seqStart, len));
+                pos_ = seqStart + len;
             } else {
                 out.push_back(static_cast<char>(c));
             }
@@ -255,7 +267,12 @@ private:
         if (ec != std::errc{} || ptr != token.data() + token.size() || !std::isfinite(dv)) {
             return Status::error(ErrorCode::JsonParseError, "Out-of-range JSON number");
         }
-        return JsonValue(dv);
+        JsonValue result(dv);
+        // An integer literal outside [INT64_MIN, UINT64_MAX] is only usable by floating-point
+        // targets: integer conversions must reject it rather than clamp (e.g. a literal just below
+        // INT64_MIN rounds to exactly -2^63 as a double).
+        result.integerLiteralOverflow = !isFloat;
+        return result;
     }
 
     Result<JsonValue> parseArray(uint32_t depth) {
@@ -309,8 +326,12 @@ private:
             return JsonValue(std::move(obj));
         }
         while (true) {
-            if (obj.size() >= opts_.limits.maxStructFields) {
-                return Status::error(ErrorCode::LimitExceeded, "JSON object exceeds maxStructFields");
+            // The parser cannot tell a struct object from a string-keyed map object, so it applies
+            // the generic container limit here. ReadLimits::maxStructFields is enforced when an
+            // object is read as a struct (JsonReader::readStructDirect), maps use
+            // maxSequenceElements (JsonReader map branch).
+            if (obj.size() >= opts_.limits.maxSequenceElements) {
+                return Status::error(ErrorCode::LimitExceeded, "JSON object exceeds maxSequenceElements");
             }
             st = skipWsAndComments();
             if (!st) return st;

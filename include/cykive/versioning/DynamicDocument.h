@@ -16,6 +16,51 @@ namespace cykive {
 
 struct DynamicNode;
 
+[[nodiscard]] constexpr bool isValidValueKind(uint8_t raw) noexcept {
+    return raw <= static_cast<uint8_t>(ValueKind::PolymorphicPtr);
+}
+
+// Whether a schema ValueKind hint can describe a value encoded with WireType `wt`
+// (mirrors valueKindOf<T>() / wireTypeOf<T>()). ValueKind::Null means "no hint".
+[[nodiscard]] constexpr bool isValueKindCompatible(ValueKind kind, WireType wt) noexcept {
+    switch (kind) {
+        case ValueKind::Null:
+            return true;
+        case ValueKind::Bool:
+        case ValueKind::UInt8:
+        case ValueKind::UInt16:
+        case ValueKind::UInt32:
+        case ValueKind::UInt64:
+            return wt == WireType::VarIntUnsigned;
+        case ValueKind::Int8:
+        case ValueKind::Int16:
+        case ValueKind::Int32:
+        case ValueKind::Int64:
+            return wt == WireType::VarIntSigned;
+        case ValueKind::Enum:
+            return wt == WireType::VarIntSigned || wt == WireType::VarIntUnsigned;
+        case ValueKind::Float32:
+            return wt == WireType::Fixed32;
+        case ValueKind::Float64:
+            return wt == WireType::Fixed64;
+        case ValueKind::String:
+        case ValueKind::Bytes:
+            return wt == WireType::Bytes;
+        case ValueKind::Struct:
+            return wt == WireType::Struct;
+        case ValueKind::Sequence:
+            return wt == WireType::Sequence || wt == WireType::BulkPodArray;
+        case ValueKind::Map:
+            return wt == WireType::Map;
+        case ValueKind::Optional:
+            return wt == WireType::Optional;
+        case ValueKind::Variant:
+        case ValueKind::PolymorphicPtr:
+            return wt == WireType::Variant;
+    }
+    return false;
+}
+
 struct DynamicField {
     FieldId id = kInvalidFieldId;
     std::string name; // Resolved from SchemaTable if present, else "#<id>"
