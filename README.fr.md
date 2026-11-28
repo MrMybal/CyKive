@@ -45,7 +45,7 @@ Le [manuel bilingue](Documentation/Documentation.html#/fr/overview) couvre l'int
 
 ## Installation
 
-Utilisez un compilateur C++20, **CMake 3.24+** et Ninja. Sous Windows, lancez les commandes dans un terminal développeur Visual Studio x64. Le dépôt contient des configurations CI Windows/MSVC, Linux/GCC et macOS/Clang, et un script Android ; il ne s'agit pas de téléchargements binaires pour ces plateformes.
+Utilisez un compilateur C++20, **CMake 3.24+** et Ninja. Sous Windows, lancez les commandes dans un terminal développeur Visual Studio x64. Le dépôt contient des préréglages CMake et un script Android pour compiler les sources localement ; il ne s'agit pas de téléchargements binaires pour ces plateformes.
 
 ```sh
 git clone https://github.com/MrMybal/CyKive.git

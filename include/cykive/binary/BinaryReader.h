@@ -48,7 +48,25 @@ public:
     [[nodiscard]] FieldPath& fieldPath() noexcept { return path_; }
     [[nodiscard]] const FieldPath& fieldPath() const noexcept { return path_; }
     [[nodiscard]] AllocationBudget& budget() noexcept { return budget_; }
+    void setBudget(const AllocationBudget& budget) noexcept { budget_ = budget; }
     [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
+
+    class DepthScope {
+    public:
+        explicit DepthScope(BinaryReader& reader) noexcept : reader_(&reader) {
+            ++reader_->depth_;
+        }
+        ~DepthScope() {
+            if (reader_ != nullptr) {
+                --reader_->depth_;
+            }
+        }
+        DepthScope(const DepthScope&) = delete;
+        DepthScope& operator=(const DepthScope&) = delete;
+
+    private:
+        BinaryReader* reader_ = nullptr;
+    };
 
     // Create a bounded sub-reader sharing limits, depth, path, and allocation budget.
     [[nodiscard]] BinaryReader makeSubReader(std::span<const uint8_t> slice, uint32_t nextDepth) const {
@@ -499,6 +517,13 @@ public:
         Status st = decodeFileHeader(fileBytes, header);
         if (!st) return st;
 
+        if (opts.limits.verifyRootTypeId && header.rootTypeId != typeIdOf<T>()) {
+            return Status::error(
+                ErrorCode::TypeMismatch,
+                "Document rootTypeId does not match requested type " +
+                    std::string(TypeSchema<T>::kTypeName));
+        }
+
         if (header.payloadSize != fileBytes.size() - kFileHeaderSize) {
             return Status::error(ErrorCode::UnexpectedEof, "Header payloadSize does not match buffer size");
         }
@@ -665,71 +690,75 @@ private:
 
     template <typename IntT>
     [[nodiscard]] Status readSignedIntCompatible(WireType wt, IntT& out) {
+        int64_t wide = 0;
         if (wt == WireType::VarIntSigned) {
-            int64_t v = 0;
-            Status st = readVarSIntValue(v);
+            Status st = readVarSIntValue(wide);
             if (!st) return st;
-            out = static_cast<IntT>(v);
-            return Status::ok();
-        }
-        if (wt == WireType::VarIntUnsigned) {
-            uint64_t v = 0;
-            Status st = readVarUIntValue(v);
+        } else if (wt == WireType::VarIntUnsigned) {
+            uint64_t u = 0;
+            Status st = readVarUIntValue(u);
             if (!st) return st;
-            out = static_cast<IntT>(v);
-            return Status::ok();
-        }
-        if (wt == WireType::Fixed32) {
+            if (!checkedUInt64ToInt64(u, wide)) {
+                return Status::error(ErrorCode::TypeMismatch, "Unsigned integer overflows signed int64", path_);
+            }
+        } else if (wt == WireType::Fixed32) {
             uint32_t bits = 0;
             Status st = readLe32(bits);
             if (!st) return st;
-            out = static_cast<IntT>(leBitsToFloat(bits));
-            return Status::ok();
-        }
-        if (wt == WireType::Fixed64) {
+            if (!checkedDoubleToInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
+                return Status::error(ErrorCode::TypeMismatch, "Float out of range for signed integer", path_);
+            }
+        } else if (wt == WireType::Fixed64) {
             uint64_t bits = 0;
             Status st = readLe64(bits);
             if (!st) return st;
-            out = static_cast<IntT>(leBitsToDouble(bits));
-            return Status::ok();
+            if (!checkedDoubleToInt64(leBitsToDouble(bits), wide, false)) {
+                return Status::error(ErrorCode::TypeMismatch, "Double out of range for signed integer", path_);
+            }
+        } else {
+            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for signed int", path_);
         }
-        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for signed int", path_);
+        if (!checkedNarrowSigned<IntT>(wide, out)) {
+            return Status::error(ErrorCode::TypeMismatch, "Signed integer out of range for target type", path_);
+        }
+        return Status::ok();
     }
 
     template <typename UIntT>
     [[nodiscard]] Status readUnsignedIntCompatible(WireType wt, UIntT& out) {
+        uint64_t wide = 0;
         if (wt == WireType::VarIntUnsigned) {
-            uint64_t v = 0;
-            Status st = readVarUIntValue(v);
+            Status st = readVarUIntValue(wide);
             if (!st) return st;
-            out = static_cast<UIntT>(v);
-            return Status::ok();
-        }
-        if (wt == WireType::VarIntSigned) {
+        } else if (wt == WireType::VarIntSigned) {
             int64_t v = 0;
             Status st = readVarSIntValue(v);
             if (!st) return st;
             if (v < 0) {
                 return Status::error(ErrorCode::TypeMismatch, "Negative value cannot promote to unsigned int", path_);
             }
-            out = static_cast<UIntT>(v);
-            return Status::ok();
-        }
-        if (wt == WireType::Fixed32) {
+            wide = static_cast<uint64_t>(v);
+        } else if (wt == WireType::Fixed32) {
             uint32_t bits = 0;
             Status st = readLe32(bits);
             if (!st) return st;
-            out = static_cast<UIntT>(leBitsToFloat(bits));
-            return Status::ok();
-        }
-        if (wt == WireType::Fixed64) {
+            if (!checkedDoubleToUInt64(static_cast<double>(leBitsToFloat(bits)), wide, false)) {
+                return Status::error(ErrorCode::TypeMismatch, "Float out of range for unsigned integer", path_);
+            }
+        } else if (wt == WireType::Fixed64) {
             uint64_t bits = 0;
             Status st = readLe64(bits);
             if (!st) return st;
-            out = static_cast<UIntT>(leBitsToDouble(bits));
-            return Status::ok();
+            if (!checkedDoubleToUInt64(leBitsToDouble(bits), wide, false)) {
+                return Status::error(ErrorCode::TypeMismatch, "Double out of range for unsigned integer", path_);
+            }
+        } else {
+            return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for unsigned int", path_);
         }
-        return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for unsigned int", path_);
+        if (!checkedNarrowUnsigned<UIntT>(wide, out)) {
+            return Status::error(ErrorCode::TypeMismatch, "Unsigned integer out of range for target type", path_);
+        }
+        return Status::ok();
     }
 
     template <typename FloatT>
@@ -1099,8 +1128,9 @@ private:
         if (!st) return st;
 
         if (altId == kInvalidTypeId) {
-            if constexpr (std::is_default_constructible_v<std::variant<Ts...>>) {
-                out = std::variant<Ts...>{};
+            constexpr bool kHasMonostate = (std::is_same_v<Ts, std::monostate> || ...);
+            if constexpr (kHasMonostate) {
+                out = std::monostate{};
                 return Status::ok();
             } else {
                 return Status::error(ErrorCode::InvalidFormat, "Null Variant with non-monostate variant", path_);

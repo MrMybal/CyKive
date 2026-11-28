@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "cykive/core/Limits.h"
 #include "cykive/core/Status.h"
 
 namespace cykive {
@@ -72,8 +73,20 @@ struct JsonValue {
 
     [[nodiscard]] Result<int64_t> toInt64() const {
         if (const auto* p = std::get_if<int64_t>(&data)) return *p;
-        if (const auto* p = std::get_if<uint64_t>(&data)) return static_cast<int64_t>(*p);
-        if (const auto* p = std::get_if<double>(&data)) return static_cast<int64_t>(*p);
+        if (const auto* p = std::get_if<uint64_t>(&data)) {
+            int64_t out = 0;
+            if (!checkedUInt64ToInt64(*p, out)) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON unsigned integer overflows int64");
+            }
+            return out;
+        }
+        if (const auto* p = std::get_if<double>(&data)) {
+            int64_t out = 0;
+            if (!checkedDoubleToInt64(*p, out, true)) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON number out of range or non-integer for int64");
+            }
+            return out;
+        }
         return Status::error(ErrorCode::TypeMismatch, "JSON value is not an integer");
     }
 
@@ -84,8 +97,11 @@ struct JsonValue {
             return Status::error(ErrorCode::TypeMismatch, "Negative JSON integer for unsigned field");
         }
         if (const auto* p = std::get_if<double>(&data)) {
-            if (*p >= 0.0) return static_cast<uint64_t>(*p);
-            return Status::error(ErrorCode::TypeMismatch, "Negative JSON number for unsigned field");
+            uint64_t out = 0;
+            if (!checkedDoubleToUInt64(*p, out, true)) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON number out of range or non-integer for uint64");
+            }
+            return out;
         }
         return Status::error(ErrorCode::TypeMismatch, "JSON value is not an unsigned integer");
     }

@@ -69,18 +69,47 @@ template <typename T>
         return "cykive.f64";
     } else if constexpr (std::is_same_v<U, std::string>) {
         return "cykive.string";
+    } else if constexpr (std::is_same_v<U, std::byte>) {
+        return "cykive.byte";
     } else {
         return "cykive.anonymous";
     }
 }
 
+[[nodiscard]] constexpr TypeId combineTypeId(TypeId seed, TypeId component) noexcept {
+    uint64_t h = seed ^ (component + 0x9E3779B97F4A7C15ULL + (seed << 6U) + (seed >> 2U));
+    h ^= h >> 33U;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33U;
+    h *= 0xC4CEB9FE1A85EC53ULL;
+    h ^= h >> 33U;
+    return h == kInvalidTypeId ? 1ULL : h;
+}
+
+// Extensible compile-time & runtime canonical TypeIdentity (specialized for STL containers in StlAdapters.h).
+template <typename T, typename Enable = void>
+struct TypeIdentity {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        const std::string_view n = typeNameOf<T>();
+        if (n == "cykive.anonymous") {
+            return kInvalidTypeId;
+        }
+        return typeIdFromName(n);
+    }
+
+    [[nodiscard]] static std::string name() {
+        return std::string(typeNameOf<T>());
+    }
+};
+
 template <typename T>
 [[nodiscard]] constexpr TypeId typeIdOf() noexcept {
-    const std::string_view name = typeNameOf<T>();
-    if (name == "cykive.anonymous") {
-        return kInvalidTypeId;
-    }
-    return typeIdFromName(name);
+    return TypeIdentity<std::remove_cvref_t<T>>::id();
+}
+
+template <typename T>
+[[nodiscard]] std::string canonicalTypeNameOf() {
+    return TypeIdentity<std::remove_cvref_t<T>>::name();
 }
 
 template <typename T>

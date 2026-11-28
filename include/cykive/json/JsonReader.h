@@ -62,22 +62,47 @@ public:
                              std::is_same_v<U, int32_t> || std::is_same_v<U, int64_t>) {
             auto r = val.toInt64();
             if (!r) return Status::error(r.status().code, r.status().message, path_);
-            out = static_cast<U>(r.value());
+            if (!checkedNarrowSigned<U>(r.value(), out)) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON signed integer out of range for target type", path_);
+            }
             return Status::ok();
         } else if constexpr (std::is_same_v<U, uint8_t> || std::is_same_v<U, uint16_t> ||
                              std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t>) {
             auto r = val.toUInt64();
             if (!r) return Status::error(r.status().code, r.status().message, path_);
-            out = static_cast<U>(r.value());
+            if (!checkedNarrowUnsigned<U>(r.value(), out)) {
+                return Status::error(ErrorCode::TypeMismatch, "JSON unsigned integer out of range for target type", path_);
+            }
             return Status::ok();
         } else if constexpr (std::is_same_v<U, float> || std::is_same_v<U, double>) {
-            if (val.isNull()) {
-                out = static_cast<U>(0.0);
-                return Status::ok();
+            if (const auto* obj = val.asObject()) {
+                auto fit = obj->find("__float");
+                if (fit != obj->end() && fit->second.isString()) {
+                    const std::string& tag = *fit->second.asString();
+                    if (tag == "NaN") {
+                        out = std::numeric_limits<U>::quiet_NaN();
+                        return Status::ok();
+                    }
+                    if (tag == "Infinity") {
+                        out = std::numeric_limits<U>::infinity();
+                        return Status::ok();
+                    }
+                    if (tag == "-Infinity") {
+                        out = -std::numeric_limits<U>::infinity();
+                        return Status::ok();
+                    }
+                    return Status::error(ErrorCode::InvalidFormat, "Invalid __float tag in JSON", path_);
+                }
             }
             auto r = val.toDouble();
             if (!r) return Status::error(r.status().code, r.status().message, path_);
-            out = static_cast<U>(r.value());
+            if constexpr (std::is_same_v<U, float>) {
+                if (!checkedDoubleToFloat(r.value(), out)) {
+                    return Status::error(ErrorCode::TypeMismatch, "JSON number overflows float32", path_);
+                }
+            } else {
+                out = r.value();
+            }
             return Status::ok();
         } else if constexpr (std::is_same_v<U, std::string>) {
             const auto* s = val.asString();
@@ -103,9 +128,24 @@ public:
                     return Status::error(ErrorCode::InvalidFormat, "Unknown enum name in JSON", path_);
                 }
             }
-            auto r = val.toInt64();
-            if (!r) return Status::error(r.status().code, r.status().message, path_);
-            out = static_cast<U>(r.value());
+            using Under = std::underlying_type_t<U>;
+            if constexpr (std::is_signed_v<Under>) {
+                auto r = val.toInt64();
+                if (!r) return Status::error(r.status().code, r.status().message, path_);
+                Under raw = 0;
+                if (!checkedNarrowSigned<Under>(r.value(), raw)) {
+                    return Status::error(ErrorCode::TypeMismatch, "JSON enum integer out of range", path_);
+                }
+                out = static_cast<U>(raw);
+            } else {
+                auto r = val.toUInt64();
+                if (!r) return Status::error(r.status().code, r.status().message, path_);
+                Under raw = 0;
+                if (!checkedNarrowUnsigned<Under>(r.value(), raw)) {
+                    return Status::error(ErrorCode::TypeMismatch, "JSON enum unsigned integer out of range", path_);
+                }
+                out = static_cast<U>(raw);
+            }
             return Status::ok();
         } else if constexpr (kIsByteVector<U>) {
             if (const auto* s = val.asString()) {
@@ -243,6 +283,18 @@ public:
             return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in JSON", path_);
         }
 
+        if (options_.limits.verifyRootTypeId) {
+            if (auto typeIt = obj->find("__type"); typeIt != obj->end()) {
+                const auto* typeStr = typeIt->second.asString();
+                if (typeStr == nullptr || typeIdFromName(*typeStr) != typeIdOf<T>()) {
+                    return Status::error(
+                        ErrorCode::TypeMismatch,
+                        "JSON __type does not match target type " + std::string(TypeSchema<T>::kTypeName),
+                        path_);
+                }
+            }
+        }
+
         // Check for __version migration trigger.
         SchemaVersion fileVersion = TypeSchema<T>::kVersion;
         if (auto it = obj->find("__version"); it != obj->end()) {
@@ -354,7 +406,7 @@ private:
         if constexpr (Index < sizeof...(Ts)) {
             using AltT = std::variant_alternative_t<Index, std::variant<Ts...>>;
             if constexpr (!std::is_same_v<AltT, std::monostate>) {
-                if (typeNameOf<AltT>() == altName) {
+                if (canonicalTypeNameOf<AltT>() == altName) {
                     matched = true;
                     AltT tmp{};
                     Status st = readValue(valNode, tmp);
@@ -380,11 +432,12 @@ private:
             return Status::error(ErrorCode::InvalidFormat, "Missing __variantType in JSON variant", path_);
         }
         if (typeIt->second.isNull()) {
-            if constexpr (std::is_default_constructible_v<std::variant<Ts...>>) {
-                out = std::variant<Ts...>{};
+            constexpr bool kHasMonostate = (std::is_same_v<Ts, std::monostate> || ...);
+            if constexpr (kHasMonostate) {
+                out = std::monostate{};
                 return Status::ok();
             } else {
-                return Status::error(ErrorCode::InvalidFormat, "Null variant for non-default variant", path_);
+                return Status::error(ErrorCode::InvalidFormat, "Null variant for non-monostate variant", path_);
             }
         }
         const auto* altName = typeIt->second.asString();

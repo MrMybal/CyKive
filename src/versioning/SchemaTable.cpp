@@ -101,6 +101,13 @@ Result<SchemaTable> SchemaTable::decode(std::span<const uint8_t> bytes, const Re
         return Status::error(ErrorCode::UnexpectedEof, "SchemaTable type count exceeds buffer size");
     }
 
+    uint64_t typeReserve = 0;
+    if (!AllocationBudget::multiplyChecked(typeCount, sizeof(SchemaTypeEntry), typeReserve)) {
+        return Status::error(ErrorCode::LimitExceeded, "SchemaTable type allocation overflow");
+    }
+    st = budget.tryReserve(typeReserve);
+    if (!st) return st;
+
     table.types.reserve(static_cast<size_t>(typeCount));
     for (uint64_t ti = 0; ti < typeCount; ++ti) {
         if (size - pos < 8) {
@@ -127,6 +134,13 @@ Result<SchemaTable> SchemaTable::decode(std::span<const uint8_t> bytes, const Re
         if (fieldCount > (size - pos) / 12) {
             return Status::error(ErrorCode::UnexpectedEof, "SchemaTable field count exceeds buffer size");
         }
+
+        uint64_t fieldReserve = 0;
+        if (!AllocationBudget::multiplyChecked(fieldCount, sizeof(SchemaFieldEntry), fieldReserve)) {
+            return Status::error(ErrorCode::LimitExceeded, "SchemaTable field allocation overflow");
+        }
+        st = budget.tryReserve(fieldReserve);
+        if (!st) return st;
 
         entry.fields.reserve(static_cast<size_t>(fieldCount));
         for (uint64_t fi = 0; fi < fieldCount; ++fi) {

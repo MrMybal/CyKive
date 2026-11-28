@@ -464,10 +464,17 @@ private:
                 if constexpr (std::is_same_v<AltT, std::monostate>) {
                     sub.writeLe64(kInvalidTypeId);
                 } else {
-                    const TypeId altId = typeIdOf<AltT>();
-                    sub.writeLe64(altId);
-                    sub.writeU8(static_cast<uint8_t>(wireTypeOf<AltT>()));
-                    visitStatus = sub.writeValue(alt);
+                    constexpr TypeId altId = typeIdOf<AltT>();
+                    if constexpr (altId == kInvalidTypeId) {
+                        visitStatus = Status::error(
+                            ErrorCode::UnknownType,
+                            "Variant alternative has no stable TypeId (specialize TypeSchema<T> or EnumSchema<E>)",
+                            path_);
+                    } else {
+                        sub.writeLe64(altId);
+                        sub.writeU8(static_cast<uint8_t>(wireTypeOf<AltT>()));
+                        visitStatus = sub.writeValue(alt);
+                    }
                 }
             },
             var);

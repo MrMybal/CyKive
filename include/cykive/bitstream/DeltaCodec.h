@@ -188,7 +188,10 @@ private:
         ro.limits = opts.limits;
         ro.typeRegistry = opts.typeRegistry;
         BinaryReader br(slice, ro);
-        return br.readValue(wireTypeOf<T>(), out);
+        br.setBudget(reader.budget());
+        st = br.readValue(wireTypeOf<T>(), out);
+        reader.budget() = br.budget();
+        return st;
     }
 
     template <typename T>
@@ -348,6 +351,13 @@ private:
             if (upsertedCount > opts.limits.maxSequenceElements) {
                 return Status::error(ErrorCode::LimitExceeded, "Delta map upsertedCount exceeds limit");
             }
+            uint64_t mapReserve = 0;
+            if (!AllocationBudget::multiplyChecked(
+                    upsertedCount, sizeof(KeyT) + sizeof(ValT), mapReserve)) {
+                return Status::error(ErrorCode::LimitExceeded, "Delta map allocation overflow");
+            }
+            st = reader.budget().tryReserve(mapReserve);
+            if (!st) return st;
             for (uint64_t i = 0; i < upsertedCount; ++i) {
                 KeyT k{};
                 ValT v{};

@@ -73,9 +73,30 @@ struct CameraV4 {
     std::string projection = "Perspective";
 };
 
+struct AuditVariantNumericDoc {
+    std::variant<int32_t, std::vector<int32_t>> var = int32_t(0);
+    uint8_t smallU8 = 0;
+    int64_t bigI64 = 0;
+    float f32 = 0.0f;
+    double f64 = 0.0;
+};
+
 } // namespace
 
 namespace cykive {
+
+template <>
+struct TypeSchema<AuditVariantNumericDoc> {
+    static constexpr std::string_view kTypeName = "audit.VariantNumericDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("var", &AuditVariantNumericDoc::var);
+        s.template field<2>("smallU8", &AuditVariantNumericDoc::smallU8);
+        s.template field<3>("bigI64", &AuditVariantNumericDoc::bigI64);
+        s.template field<4>("f32", &AuditVariantNumericDoc::f32);
+        s.template field<5>("f64", &AuditVariantNumericDoc::f64);
+    }
+};
 
 template <>
 struct EnumSchema<ShadingModel> {
@@ -369,6 +390,92 @@ void testJsonMigrationChainV1ToV4(test::TestContext& ctx) {
     }
 }
 
+void testAuditVariantNumericAndNonFiniteFloats(test::TestContext& ctx) {
+    // Audit #3: std::variant<int32_t, std::vector<int32_t>> containing {1, 2, 3} in BOTH Binary and JSON!
+    {
+        AuditVariantNumericDoc src;
+        src.var = std::vector<int32_t>{1, 2, 3};
+        src.smallU8 = 200;
+        src.bigI64 = -1234567890123LL;
+
+        auto bin = BinaryWriter::writeDocument(src);
+        CYKIVE_CHECK(ctx, bin.isOk());
+        auto fromBin = BinaryReader::readDocument<AuditVariantNumericDoc>(bin.value());
+        CYKIVE_CHECK(ctx, fromBin.isOk());
+        if (fromBin) {
+            CYKIVE_CHECK(ctx, std::holds_alternative<std::vector<int32_t>>(fromBin.value().var));
+            if (auto* v = std::get_if<std::vector<int32_t>>(&fromBin.value().var)) {
+                CYKIVE_CHECK(ctx, (*v == std::vector<int32_t>{1, 2, 3}));
+            }
+        }
+
+        auto js = JsonWriter::writeToString(src);
+        CYKIVE_CHECK(ctx, js.isOk());
+        auto fromJs = JsonReader::readFromString<AuditVariantNumericDoc>(js.value());
+        CYKIVE_CHECK(ctx, fromJs.isOk());
+        if (fromJs) {
+            CYKIVE_CHECK(ctx, std::holds_alternative<std::vector<int32_t>>(fromJs.value().var));
+            if (auto* v = std::get_if<std::vector<int32_t>>(&fromJs.value().var)) {
+                CYKIVE_CHECK(ctx, (*v == std::vector<int32_t>{1, 2, 3}));
+            }
+        }
+    }
+
+    // Audit #4: Numeric bounds checking (300 -> uint8_t rejected, 1e100 -> int64_t rejected without UB).
+    {
+        auto u8Overflow = JsonReader::readFromString<AuditVariantNumericDoc>(R"({"smallU8": 300})");
+        CYKIVE_CHECK_EQ(ctx, u8Overflow.status().code, ErrorCode::TypeMismatch);
+
+        auto i64Ub = JsonReader::readFromString<AuditVariantNumericDoc>(R"({"bigI64": 1e100})");
+        CYKIVE_CHECK_EQ(ctx, i64Ub.status().code, ErrorCode::TypeMismatch);
+
+        auto f32Overflow = JsonReader::readFromString<AuditVariantNumericDoc>(R"({"f32": 1e300})");
+        CYKIVE_CHECK_EQ(ctx, f32Overflow.status().code, ErrorCode::TypeMismatch);
+
+        auto nullFloat = JsonReader::readFromString<AuditVariantNumericDoc>(R"({"f64": null})");
+        CYKIVE_CHECK_EQ(ctx, nullFloat.status().code, ErrorCode::TypeMismatch);
+    }
+
+    // Audit #5 (JSON): __type mismatch rejected.
+    {
+        auto wrongType = JsonReader::readFromString<AuditVariantNumericDoc>(
+            R"({"__type": "wrong.OtherType", "smallU8": 1})");
+        CYKIVE_CHECK_EQ(ctx, wrongType.status().code, ErrorCode::TypeMismatch);
+    }
+
+    // Audit #7: Non-finite floats (+Inf, -Inf, NaN) preserve exact values losslessly in JSON,
+    // and strict allowNonFiniteFloats=false returns an explicit error instead of silent null/0.
+    {
+        AuditVariantNumericDoc infDoc;
+        infDoc.f32 = std::numeric_limits<float>::infinity();
+        infDoc.f64 = -std::numeric_limits<double>::infinity();
+
+        auto jsInf = JsonWriter::writeToString(infDoc);
+        CYKIVE_CHECK(ctx, jsInf.isOk());
+        auto rtInf = JsonReader::readFromString<AuditVariantNumericDoc>(jsInf.value());
+        CYKIVE_CHECK(ctx, rtInf.isOk());
+        if (rtInf) {
+            CYKIVE_CHECK(ctx, std::isinf(rtInf.value().f32) && rtInf.value().f32 > 0.0f);
+            CYKIVE_CHECK(ctx, std::isinf(rtInf.value().f64) && rtInf.value().f64 < 0.0);
+        }
+
+        // Lossless Binary -> JSON -> Binary round-trip with +Inf, -Inf, and NaN!
+        AuditVariantNumericDoc nanDoc;
+        nanDoc.f32 = std::numeric_limits<float>::quiet_NaN();
+        nanDoc.f64 = std::numeric_limits<double>::infinity();
+        auto bin1 = BinaryWriter::writeDocument(nanDoc).value();
+        auto midJs = convertBinaryToJson<AuditVariantNumericDoc>(bin1).value();
+        auto bin2 = convertJsonToBinary<AuditVariantNumericDoc>(midJs).value();
+        CYKIVE_CHECK(ctx, bin1 == bin2);
+
+        // Strict mode rejects non-finite floats explicitly.
+        JsonWriteOptions strictOpts;
+        strictOpts.allowNonFiniteFloats = false;
+        auto strictFail = JsonWriter::writeToString(infDoc, strictOpts);
+        CYKIVE_CHECK_EQ(ctx, strictFail.status().code, ErrorCode::InvalidArgument);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -376,5 +483,6 @@ int main() {
     testTypedJsonRoundTripAndDeterminism(ctx);
     testAliasesAndJsonc(ctx);
     testJsonMigrationChainV1ToV4(ctx);
+    testAuditVariantNumericAndNonFiniteFloats(ctx);
     return ctx.summary("JsonAndConvertRegression");
 }

@@ -15,7 +15,7 @@ The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separa
 
 ## Limitations
 
-- This source tree does not supply prebuilt platform packages. CI configurations and the Android helper do not establish universal target compatibility.
+- This source tree does not supply prebuilt platform packages. Build presets and the Android helper do not establish universal target compatibility.
 - Compression uses `ICompressionCodec`; LZ4 and Zstd implementations are not bundled.
 - Typed JSON emits non-finite floats as `null`. Use dynamic wire conversion when preserving binary type information matters; arbitrary JSON is not necessarily a CyKive document.
 - Deltas require a compatible type, schema and baseline; they do not replace schema migrations.

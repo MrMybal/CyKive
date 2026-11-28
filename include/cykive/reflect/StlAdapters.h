@@ -94,6 +94,153 @@ inline constexpr bool kIsByteVector =
     std::is_same_v<std::remove_cvref_t<T>, std::vector<uint8_t>> ||
     std::is_same_v<std::remove_cvref_t<T>, std::vector<std::byte>>;
 
+// Deterministic recursive TypeIdentity specializations for STL containers & unregistered enums.
+// Ensures std::variant<int32_t, std::vector<int32_t>> etc. always have unique, non-zero TypeIds
+// without ever relying on typeid(T).name().
+template <typename T, typename Alloc>
+struct TypeIdentity<std::vector<T, Alloc>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<T>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(typeIdFromName("cykive.vector"), elemId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.vector<" + canonicalTypeNameOf<T>() + ">";
+    }
+};
+
+template <typename T, size_t N>
+struct TypeIdentity<std::array<T, N>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<T>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(
+                         combineTypeId(typeIdFromName("cykive.array"), elemId),
+                         static_cast<TypeId>(N));
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.array<" + canonicalTypeNameOf<T>() + "," + std::to_string(N) + ">";
+    }
+};
+
+template <typename T, size_t Extent>
+struct TypeIdentity<std::span<T, Extent>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<std::remove_cv_t<T>>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(typeIdFromName("cykive.span"), elemId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.span<" + canonicalTypeNameOf<std::remove_cv_t<T>>() + ">";
+    }
+};
+
+template <typename T>
+struct TypeIdentity<std::optional<T>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<T>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(typeIdFromName("cykive.optional"), elemId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.optional<" + canonicalTypeNameOf<T>() + ">";
+    }
+};
+
+template <typename K, typename V, typename Cmp, typename Alloc>
+struct TypeIdentity<std::map<K, V, Cmp, Alloc>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId kId = typeIdOf<K>();
+        constexpr TypeId vId = typeIdOf<V>();
+        return (kId == kInvalidTypeId || vId == kInvalidTypeId)
+                   ? kInvalidTypeId
+                   : combineTypeId(combineTypeId(typeIdFromName("cykive.map"), kId), vId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.map<" + canonicalTypeNameOf<K>() + "," + canonicalTypeNameOf<V>() + ">";
+    }
+};
+
+template <typename K, typename V, typename Hash, typename Eq, typename Alloc>
+struct TypeIdentity<std::unordered_map<K, V, Hash, Eq, Alloc>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId kId = typeIdOf<K>();
+        constexpr TypeId vId = typeIdOf<V>();
+        return (kId == kInvalidTypeId || vId == kInvalidTypeId)
+                   ? kInvalidTypeId
+                   : combineTypeId(combineTypeId(typeIdFromName("cykive.map"), kId), vId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.map<" + canonicalTypeNameOf<K>() + "," + canonicalTypeNameOf<V>() + ">";
+    }
+};
+
+template <typename T, typename Deleter>
+struct TypeIdentity<std::unique_ptr<T, Deleter>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<T>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(typeIdFromName("cykive.ptr"), elemId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.ptr<" + canonicalTypeNameOf<T>() + ">";
+    }
+};
+
+template <typename T>
+struct TypeIdentity<std::shared_ptr<T>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        constexpr TypeId elemId = typeIdOf<T>();
+        return elemId == kInvalidTypeId
+                   ? kInvalidTypeId
+                   : combineTypeId(typeIdFromName("cykive.ptr"), elemId);
+    }
+    [[nodiscard]] static std::string name() {
+        return "cykive.ptr<" + canonicalTypeNameOf<T>() + ">";
+    }
+};
+
+template <typename... Ts>
+struct TypeIdentity<std::variant<Ts...>> {
+    [[nodiscard]] static constexpr TypeId id() noexcept {
+        TypeId h = typeIdFromName("cykive.variant");
+        bool ok = true;
+        (([&]() {
+            if constexpr (std::is_same_v<Ts, std::monostate>) {
+                h = combineTypeId(h, typeIdFromName("cykive.monostate"));
+            } else {
+                constexpr TypeId cid = typeIdOf<Ts>();
+                if constexpr (cid == kInvalidTypeId) {
+                    ok = false;
+                } else {
+                    h = combineTypeId(h, cid);
+                }
+            }
+        }()), ...);
+        return ok ? h : kInvalidTypeId;
+    }
+    [[nodiscard]] static std::string name() {
+        std::string out = "cykive.variant<";
+        bool first = true;
+        (([&]() {
+            if (!first) out.push_back(',');
+            first = false;
+            if constexpr (std::is_same_v<Ts, std::monostate>) {
+                out.append("cykive.monostate");
+            } else {
+                out.append(canonicalTypeNameOf<Ts>());
+            }
+        }()), ...);
+        out.push_back('>');
+        return out;
+    }
+};
+
 // Primitive scalar types eligible for contiguous BulkPodArray fast path.
 template <typename T>
 struct BulkPodTraits {

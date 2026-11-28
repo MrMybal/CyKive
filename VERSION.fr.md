@@ -15,7 +15,7 @@ Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`.
 
 ## Limites
 
-- Cet arbre de sources ne fournit pas de paquets précompilés par plateforme. Les configurations CI et le script Android ne prouvent pas une compatibilité avec toutes les cibles.
+- Cet arbre de sources ne fournit pas de paquets précompilés par plateforme. Les préréglages de compilation et le script Android ne prouvent pas une compatibilité avec toutes les cibles.
 - La compression utilise `ICompressionCodec` ; aucune implémentation LZ4 ou Zstd n'est livrée.
 - Le JSON typé écrit les flottants non finis sous forme de `null`. Utilisez la conversion dynamique du format pour préserver les informations de type binaire ; un JSON quelconque n'est pas nécessairement un document CyKive.
 - Les deltas nécessitent un type, un schéma et une base compatibles ; ils ne remplacent pas les migrations de schéma.

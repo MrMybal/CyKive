@@ -331,6 +331,112 @@ void testOomBombsAndMalformedInputs(test::TestContext& ctx) {
             readVarUInt(badVarInt.data(), badVarInt.size(), pos, val).code,
             ErrorCode::InvalidFormat);
     }
+
+    // 9) Audit #1: DynamicDocument nested Optional depth limit (100 nested Optionals with maxDepth = 4).
+    {
+        std::vector<uint8_t> structBody;
+        writeVarUInt(structBody, 1); // version
+        writeVarUInt(structBody, 1); // 1 field
+        uint8_t fid[2];
+        storeLe16(fid, 1);
+        structBody.insert(structBody.end(), fid, fid + 2);
+        structBody.push_back(static_cast<uint8_t>(WireType::Optional));
+        for (int i = 0; i < 100; ++i) {
+            structBody.push_back(1); // hasValue = 1
+            structBody.push_back(static_cast<uint8_t>(WireType::Optional));
+        }
+        structBody.push_back(0); // innermost empty optional
+
+        std::vector<uint8_t> payload;
+        writeVarUInt(payload, structBody.size());
+        payload.insert(payload.end(), structBody.begin(), structBody.end());
+        auto file = buildValidRawFile(std::move(payload), typeIdOf<FuzzDoc>());
+
+        ReadOptions opts;
+        opts.limits.maxDepth = 4;
+        auto dynRes = DynamicDocument::readFromBytes(file, opts);
+        CYKIVE_CHECK_EQ(ctx, dynRes.status().code, ErrorCode::DepthLimitExceeded);
+    }
+
+    // 10) Audit #2a: DynamicDocument Sequence allocation budget enforced even with budget = 0.
+    {
+        std::vector<uint8_t> seqBody;
+        writeVarUInt(seqBody, 1000);
+        seqBody.push_back(static_cast<uint8_t>(WireType::Null));
+
+        std::vector<uint8_t> structBody;
+        writeVarUInt(structBody, 1);
+        writeVarUInt(structBody, 1);
+        uint8_t fid[2];
+        storeLe16(fid, 1);
+        structBody.insert(structBody.end(), fid, fid + 2);
+        structBody.push_back(static_cast<uint8_t>(WireType::Sequence));
+        writeVarUInt(structBody, seqBody.size());
+        structBody.insert(structBody.end(), seqBody.begin(), seqBody.end());
+
+        std::vector<uint8_t> payload;
+        writeVarUInt(payload, structBody.size());
+        payload.insert(payload.end(), structBody.begin(), structBody.end());
+        auto file = buildValidRawFile(std::move(payload), typeIdOf<FuzzDoc>());
+
+        ReadOptions opts;
+        opts.limits.maxTotalAllocationBytes = 0;
+        auto dynRes = DynamicDocument::readFromBytes(file, opts);
+        CYKIVE_CHECK_EQ(ctx, dynRes.status().code, ErrorCode::AllocationLimitExceeded);
+    }
+
+    // 11) Audit #2b: DeltaCodec cumulative allocation budget across multiple string fields.
+    {
+        FuzzDoc base;
+        FuzzDoc next;
+        next.title = std::string(64, 'A');
+        next.extra = FuzzLeaf{1, 2.0, std::string(64, 'B')}; // 128 total bytes of strings
+        auto delta = DeltaCodec::encodeDelta(base, next);
+        CYKIVE_CHECK(ctx, delta.isOk());
+
+        DeltaOptions tightDelta;
+        tightDelta.limits.maxTotalAllocationBytes = 80; // Must reject 128 cumulative bytes!
+        FuzzDoc target = base;
+        Status st = DeltaCodec::applyDeltaBytes(target, delta.value(), tightDelta);
+        CYKIVE_CHECK_EQ(ctx, st.code, ErrorCode::AllocationLimitExceeded);
+    }
+
+    // 12) Audit #5: Root TypeId verification rejects loading Type A as distinct Type B.
+    {
+        FuzzLeaf leaf{42, 3.14, "leaf"};
+        auto leafBytes = BinaryWriter::writeDocument(leaf).value();
+        FuzzDoc wrongDoc;
+        Status st = BinaryReader::readDocument(leafBytes, wrongDoc);
+        CYKIVE_CHECK_EQ(ctx, st.code, ErrorCode::TypeMismatch);
+    }
+
+    // 13) Audit #6: DynamicDocument::diff detects map key changes even with equal size & values ({"a":7} vs {"b":7}).
+    {
+        FuzzDoc docA;
+        docA.counters["a"] = 7;
+        FuzzDoc docB;
+        docB.counters["b"] = 7;
+        WriteOptions wo;
+        wo.embedSchema = true;
+        auto binA = BinaryWriter::writeDocument(docA, wo).value();
+        auto binB = BinaryWriter::writeDocument(docB, wo).value();
+        auto dynA = DynamicDocument::readFromBytes(binA).value();
+        auto dynB = DynamicDocument::readFromBytes(binB).value();
+        auto diffs = DynamicDocument::diff(dynA, dynB);
+        CYKIVE_CHECK_EQ(ctx, diffs.size(), size_t(2));
+        bool sawRemovedA = false;
+        bool sawAddedB = false;
+        for (const auto& d : diffs) {
+            if (d.kind == DiffEntry::Kind::Removed && d.path.find("\"a\"") != std::string::npos) {
+                sawRemovedA = true;
+            }
+            if (d.kind == DiffEntry::Kind::Added && d.path.find("\"b\"") != std::string::npos) {
+                sawAddedB = true;
+            }
+        }
+        CYKIVE_CHECK(ctx, sawRemovedA);
+        CYKIVE_CHECK(ctx, sawAddedB);
+    }
 }
 
 void testDeterministicMutationFuzzing(test::TestContext& ctx) {

@@ -23,6 +23,7 @@ struct JsonWriteOptions {
     int indentSpaces = 2;
     bool includeTypeMetadata = true;
     bool deterministic = true;
+    bool allowNonFiniteFloats = true; // Lossless {"__float":"NaN"|"Infinity"|"-Infinity"}; false -> error
     const TypeRegistry* typeRegistry = nullptr;
 };
 
@@ -49,16 +50,24 @@ public:
         } else if constexpr (std::is_same_v<U, uint8_t> || std::is_same_v<U, uint16_t> ||
                              std::is_same_v<U, uint32_t> || std::is_same_v<U, uint64_t>) {
             return JsonValue(static_cast<uint64_t>(value));
-        } else if constexpr (std::is_same_v<U, float>) {
-            if (!std::isfinite(value)) {
-                return JsonValue(nullptr);
+        } else if constexpr (std::is_same_v<U, float> || std::is_same_v<U, double>) {
+            const double d = static_cast<double>(value);
+            if (!std::isfinite(d)) {
+                if (!options_.allowNonFiniteFloats) {
+                    return Status::error(
+                        ErrorCode::InvalidArgument,
+                        "Non-finite floating-point value cannot be represented in strict JSON",
+                        path_);
+                }
+                JsonObject tagged;
+                if (std::isnan(d)) {
+                    tagged["__float"] = JsonValue("NaN");
+                } else {
+                    tagged["__float"] = JsonValue(d > 0.0 ? "Infinity" : "-Infinity");
+                }
+                return JsonValue(std::move(tagged));
             }
-            return JsonValue(static_cast<double>(value));
-        } else if constexpr (std::is_same_v<U, double>) {
-            if (!std::isfinite(value)) {
-                return JsonValue(nullptr);
-            }
-            return JsonValue(value);
+            return JsonValue(d);
         } else if constexpr (std::is_same_v<U, std::string>) {
             return JsonValue(value);
         } else if constexpr (std::is_enum_v<U>) {
@@ -129,8 +138,13 @@ public:
                     using AltT = std::remove_cvref_t<decltype(alt)>;
                     if constexpr (std::is_same_v<AltT, std::monostate>) {
                         obj["__variantType"] = JsonValue(nullptr);
+                    } else if constexpr (typeIdOf<AltT>() == kInvalidTypeId) {
+                        err = Status::error(
+                            ErrorCode::UnknownType,
+                            "JSON variant alternative has no stable TypeId",
+                            path_);
                     } else {
-                        obj["__variantType"] = JsonValue(std::string(typeNameOf<AltT>()));
+                        obj["__variantType"] = JsonValue(canonicalTypeNameOf<AltT>());
                         auto vRes = writeValue(alt);
                         if (!vRes) {
                             err = vRes.status();

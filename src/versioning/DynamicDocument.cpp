@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <map>
 #include <sstream>
 
 #include "cykive/binary/BinaryReader.h"
@@ -124,6 +125,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
     const SchemaTable& schema,
     TypeId typeIdHint,
     ValueKind kindHint) {
+    Status budgetSt = reader.budget().tryReserve(sizeof(DynamicNode), reader.fieldPath());
+    if (!budgetSt) return budgetSt;
+
     auto node = std::make_shared<DynamicNode>();
     node->wireType = wt;
     node->valueKindHint = kindHint;
@@ -211,6 +215,13 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 sd.typeName = typeSchema->typeName;
             }
 
+            uint64_t fieldBytes = 0;
+            if (!AllocationBudget::multiplyChecked(fieldCount, sizeof(DynamicField), fieldBytes)) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicStruct field allocation overflow");
+            }
+            st = sub.budget().tryReserve(fieldBytes, sub.fieldPath());
+            if (!st) return st;
+
             sd.fields.reserve(static_cast<size_t>(fieldCount));
             for (uint64_t i = 0; i < fieldCount; ++i) {
                 uint16_t fid = 0;
@@ -268,6 +279,14 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
             if (elemWt != WireType::Null && count > sub.remaining()) {
                 return Status::error(ErrorCode::UnexpectedEof, "DynamicSequence count exceeds remaining bytes");
             }
+
+            uint64_t seqReserve = 0;
+            if (!AllocationBudget::multiplyChecked(
+                    count, sizeof(std::shared_ptr<DynamicNode>), seqReserve)) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicSequence allocation overflow");
+            }
+            st = sub.budget().tryReserve(seqReserve, sub.fieldPath());
+            if (!st) return st;
 
             DynamicSequenceData seq;
             seq.elemWireType = elemWt;
@@ -345,6 +364,13 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 return Status::error(ErrorCode::UnexpectedEof, "DynamicMap count exceeds remaining bytes");
             }
 
+            uint64_t mapReserve = 0;
+            if (!AllocationBudget::multiplyChecked(count, sizeof(DynamicMapEntry), mapReserve)) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicMap allocation overflow");
+            }
+            st = sub.budget().tryReserve(mapReserve, sub.fieldPath());
+            if (!st) return st;
+
             DynamicMapData md;
             md.keyWireType = static_cast<WireType>(rawKeyWt);
             md.valWireType = static_cast<WireType>(rawValWt);
@@ -381,9 +407,7 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                     return Status::error(ErrorCode::InvalidFormat, "Invalid inner WireType in DynamicOptional");
                 }
                 od.innerWireType = static_cast<WireType>(rawInner);
-                BinaryReader sub = reader.makeSubReader(
-                    std::span<const uint8_t>(), reader.depth() + 1);
-                (void)sub;
+                BinaryReader::DepthScope depthScope(reader);
                 auto innerRes = readDynamicNode(reader, od.innerWireType, schema, kInvalidTypeId, ValueKind::Null);
                 if (!innerRes) return innerRes.status();
                 od.value = innerRes.value();
@@ -633,13 +657,42 @@ void diffNodes(
         case WireType::Map: {
             const auto& ma = std::get<DynamicMapData>(a.payload);
             const auto& mb = std::get<DynamicMapData>(b.payload);
-            if (ma.entries.size() != mb.entries.size()) {
-                out.push_back(DiffEntry{DiffEntry::Kind::Modified, path, a.formatShort(), b.formatShort()});
-                return;
+
+            auto encodeCanonicalKey = [](const DynamicNode& keyNode) -> std::string {
+                BinaryWriter bw;
+                bw.writeU8(static_cast<uint8_t>(keyNode.wireType));
+                (void)writeDynamicNode(bw, keyNode);
+                const auto& buf = bw.buffer();
+                return std::string(reinterpret_cast<const char*>(buf.data()), buf.size());
+            };
+
+            struct MapRef {
+                const DynamicNode* key = nullptr;
+                const DynamicNode* value = nullptr;
+            };
+            std::map<std::string, MapRef> mapA;
+            std::map<std::string, MapRef> mapB;
+            for (const auto& entry : ma.entries) {
+                mapA[encodeCanonicalKey(*entry.key)] = MapRef{entry.key.get(), entry.value.get()};
             }
-            for (size_t i = 0; i < ma.entries.size(); ++i) {
-                const std::string kLabel = ma.entries[i].key->formatShort();
-                diffNodes(path + "[" + kLabel + "]", *ma.entries[i].value, *mb.entries[i].value, out);
+            for (const auto& entry : mb.entries) {
+                mapB[encodeCanonicalKey(*entry.key)] = MapRef{entry.key.get(), entry.value.get()};
+            }
+
+            for (const auto& [canonKey, refA] : mapA) {
+                const std::string kPath = path + "[" + refA.key->formatShort() + "]";
+                auto itB = mapB.find(canonKey);
+                if (itB == mapB.end()) {
+                    out.push_back(DiffEntry{DiffEntry::Kind::Removed, kPath, refA.value->formatShort(), ""});
+                } else {
+                    diffNodes(kPath, *refA.value, *itB->second.value, out);
+                }
+            }
+            for (const auto& [canonKey, refB] : mapB) {
+                if (mapA.find(canonKey) == mapA.end()) {
+                    const std::string kPath = path + "[" + refB.key->formatShort() + "]";
+                    out.push_back(DiffEntry{DiffEntry::Kind::Added, kPath, "", refB.value->formatShort()});
+                }
             }
             return;
         }
