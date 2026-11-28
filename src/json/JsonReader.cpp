@@ -189,6 +189,9 @@ private:
             if (out.size() > opts_.limits.maxStringBytes) {
                 return Status::error(ErrorCode::LimitExceeded, "JSON string exceeds maxStringBytes");
             }
+            if (out.size() > budget_.maxBytes() - budget_.allocatedBytes()) {
+                return Status::error(ErrorCode::AllocationLimitExceeded, "JSON string exceeds allocation budget");
+            }
         }
         return Status::error(ErrorCode::UnexpectedEof, "Unterminated JSON string");
     }

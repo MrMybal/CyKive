@@ -171,13 +171,20 @@ public:
                 out.resize(arr->size());
                 for (size_t i = 0; i < arr->size(); ++i) {
                     auto b = (*arr)[i].toUInt64();
-                    if (!b) return b.status();
-                    out[i] = static_cast<typename U::value_type>(b.value());
+                    if (!b) return Status::error(b.status().code, b.status().message, path_);
+                    uint8_t byteVal = 0;
+                    if (!checkedNarrowUnsigned<uint8_t>(b.value(), byteVal)) {
+                        return Status::error(ErrorCode::TypeMismatch, "Byte array element out of [0, 255] range", path_);
+                    }
+                    out[i] = static_cast<typename U::value_type>(byteVal);
                 }
                 return Status::ok();
             }
             return Status::error(ErrorCode::TypeMismatch, "Expected base64 string or array for bytes", path_);
         } else if constexpr (kIsStdVector<U>) {
+            if (depth_ + 1 > options_.limits.maxDepth) {
+                return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in JSON vector", path_);
+            }
             const auto* arr = val.asArray();
             if (arr == nullptr) {
                 return Status::error(ErrorCode::TypeMismatch, "Expected JSON array for vector", path_);
@@ -192,72 +199,141 @@ public:
             }
             Status st = budget_.tryReserve(bytes, path_);
             if (!st) return st;
+            ++depth_;
             out.clear();
             out.resize(arr->size());
             for (size_t i = 0; i < arr->size(); ++i) {
                 FieldPathScope scope(path_, i);
                 st = readValue((*arr)[i], out[i]);
-                if (!st) return st;
+                if (!st) {
+                    --depth_;
+                    return st;
+                }
             }
+            --depth_;
             return Status::ok();
         } else if constexpr (kIsStdArray<U>) {
+            if (depth_ + 1 > options_.limits.maxDepth) {
+                return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in JSON array", path_);
+            }
             const auto* arr = val.asArray();
             if (arr == nullptr) {
                 return Status::error(ErrorCode::TypeMismatch, "Expected JSON array for std::array", path_);
             }
+            ++depth_;
             using Elem = typename U::value_type;
             for (auto& e : out) e = Elem{};
             const size_t n = arr->size() < out.size() ? arr->size() : out.size();
             for (size_t i = 0; i < n; ++i) {
                 FieldPathScope scope(path_, i);
                 Status st = readValue((*arr)[i], out[i]);
-                if (!st) return st;
+                if (!st) {
+                    --depth_;
+                    return st;
+                }
             }
+            --depth_;
             return Status::ok();
         } else if constexpr (kIsMapLike<U>) {
+            if (depth_ + 1 > options_.limits.maxDepth) {
+                return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in JSON map", path_);
+            }
             using KeyT = typename U::key_type;
             using ValT = typename U::mapped_type;
             out.clear();
+            ++depth_;
             if constexpr (std::is_same_v<KeyT, std::string>) {
                 const auto* obj = val.asObject();
                 if (obj == nullptr) {
+                    --depth_;
                     return Status::error(ErrorCode::TypeMismatch, "Expected JSON object for string map", path_);
                 }
+                if (obj->size() > options_.limits.maxSequenceElements) {
+                    --depth_;
+                    return Status::error(ErrorCode::LimitExceeded, "JSON map exceeds maxSequenceElements", path_);
+                }
+                uint64_t mapBytes = 0;
+                if (!AllocationBudget::multiplyChecked(obj->size(), sizeof(KeyT) + sizeof(ValT), mapBytes)) {
+                    --depth_;
+                    return Status::error(ErrorCode::LimitExceeded, "JSON map allocation overflow", path_);
+                }
+                Status st = budget_.tryReserve(mapBytes, path_);
+                if (!st) {
+                    --depth_;
+                    return st;
+                }
                 for (const auto& [k, v] : *obj) {
+                    st = budget_.tryReserve(k.size(), path_);
+                    if (!st) {
+                        --depth_;
+                        return st;
+                    }
                     FieldPathScope scope(path_, k);
                     ValT mv{};
-                    Status st = readValue(v, mv);
-                    if (!st) return st;
+                    st = readValue(v, mv);
+                    if (!st) {
+                        --depth_;
+                        return st;
+                    }
                     out.emplace(k, std::move(mv));
                 }
+                --depth_;
                 return Status::ok();
             } else {
                 const auto* arr = val.asArray();
                 if (arr == nullptr) {
+                    --depth_;
                     return Status::error(ErrorCode::TypeMismatch, "Expected JSON array of pairs for map", path_);
+                }
+                if (arr->size() > options_.limits.maxSequenceElements) {
+                    --depth_;
+                    return Status::error(ErrorCode::LimitExceeded, "JSON map exceeds maxSequenceElements", path_);
+                }
+                uint64_t mapBytes = 0;
+                if (!AllocationBudget::multiplyChecked(arr->size(), sizeof(KeyT) + sizeof(ValT), mapBytes)) {
+                    --depth_;
+                    return Status::error(ErrorCode::LimitExceeded, "JSON map allocation overflow", path_);
+                }
+                Status st = budget_.tryReserve(mapBytes, path_);
+                if (!st) {
+                    --depth_;
+                    return st;
                 }
                 for (size_t i = 0; i < arr->size(); ++i) {
                     const auto* pair = (*arr)[i].asArray();
                     if (pair == nullptr || pair->size() != 2) {
+                        --depth_;
                         return Status::error(ErrorCode::InvalidFormat, "Map entry must be [key, value]", path_);
                     }
                     KeyT k{};
                     ValT mv{};
-                    Status st = readValue((*pair)[0], k);
-                    if (!st) return st;
+                    st = readValue((*pair)[0], k);
+                    if (!st) {
+                        --depth_;
+                        return st;
+                    }
                     st = readValue((*pair)[1], mv);
-                    if (!st) return st;
+                    if (!st) {
+                        --depth_;
+                        return st;
+                    }
                     out.emplace(std::move(k), std::move(mv));
                 }
+                --depth_;
                 return Status::ok();
             }
         } else if constexpr (kIsStdOptional<U>) {
+            if (depth_ + 1 > options_.limits.maxDepth) {
+                return Status::error(ErrorCode::DepthLimitExceeded, "Max nesting depth exceeded in JSON optional", path_);
+            }
             if (val.isNull()) {
                 out.reset();
                 return Status::ok();
             }
+            ++depth_;
             typename U::value_type inner{};
             Status st = readValue(val, inner);
+            --depth_;
             if (!st) return st;
             out.emplace(std::move(inner));
             return Status::ok();
@@ -477,24 +553,27 @@ private:
             if (binding == nullptr || !binding->jsonRead) {
                 return Status::error(ErrorCode::UnknownType, "Polymorphic derived type missing JSON reader binding", path_);
             }
+            const JsonValue* prevPoly = currentPolyValue_;
             currentPolyValue_ = &val;
             if constexpr (kIsStdUniquePtr<PtrT>) {
                 auto ptr = reg.createUniqueDerived<Elem>(derivedId, typeIdOf<Elem>());
                 if (!ptr) {
+                    currentPolyValue_ = prevPoly;
                     return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", path_);
                 }
                 Status st = binding->jsonRead(*this, ptr.get());
-                currentPolyValue_ = nullptr;
+                currentPolyValue_ = prevPoly;
                 if (!st) return st;
                 out = std::move(ptr);
                 return Status::ok();
             } else {
                 auto ptr = reg.createSharedDerived<Elem>(derivedId, typeIdOf<Elem>());
                 if (!ptr) {
+                    currentPolyValue_ = prevPoly;
                     return Status::error(ErrorCode::UnknownType, "Failed to instantiate polymorphic type", path_);
                 }
                 Status st = binding->jsonRead(*this, ptr.get());
-                currentPolyValue_ = nullptr;
+                currentPolyValue_ = prevPoly;
                 if (!st) return st;
                 out = std::move(ptr);
                 return Status::ok();

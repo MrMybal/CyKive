@@ -118,10 +118,14 @@ JsonValue dynamicNodeToJson(const DynamicNode& node) {
 Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
     const JsonValue& jv,
     uint32_t depth,
-    const ReadLimits& limits) {
+    const ReadLimits& limits,
+    AllocationBudget& budget) {
     if (depth > limits.maxDepth) {
         return Status::error(ErrorCode::DepthLimitExceeded, "Dynamic JSON nesting depth exceeded");
     }
+    Status bSt = budget.tryReserve(sizeof(DynamicNode));
+    if (!bSt) return bSt;
+
     const auto* obj = jv.asObject();
     if (obj == nullptr) {
         return Status::error(ErrorCode::InvalidFormat, "Expected object for DynamicNode JSON");
@@ -131,7 +135,7 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
         return Status::error(ErrorCode::InvalidFormat, "Missing 'wt' in DynamicNode JSON");
     }
     auto wtRes = wtIt->second.toUInt64();
-    if (!wtRes || !isValidWireType(static_cast<uint8_t>(wtRes.value()))) {
+    if (!wtRes || wtRes.value() > 255ULL || !isValidWireType(static_cast<uint8_t>(wtRes.value()))) {
         return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in DynamicNode JSON");
     }
 
@@ -139,7 +143,10 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
     node->wireType = static_cast<WireType>(wtRes.value());
     if (auto vkIt = obj->find("vk"); vkIt != obj->end()) {
         auto vkRes = vkIt->second.toUInt64();
-        if (vkRes) node->valueKindHint = static_cast<ValueKind>(vkRes.value());
+        if (!vkRes || vkRes.value() > static_cast<uint64_t>(ValueKind::PolymorphicPtr)) {
+            return Status::error(ErrorCode::InvalidFormat, "Invalid ValueKind in DynamicNode JSON");
+        }
+        node->valueKindHint = static_cast<ValueKind>(vkRes.value());
     }
 
     switch (node->wireType) {
@@ -165,7 +172,9 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
         case WireType::Fixed32: {
             if (auto bIt = obj->find("bits"); bIt != obj->end()) {
                 auto r = bIt->second.toUInt64();
-                if (!r) return r.status();
+                if (!r || r.value() > 0xFFFFFFFFULL) {
+                    return Status::error(ErrorCode::InvalidFormat, "Fixed32 bits out of u32 range");
+                }
                 node->payload = leBitsToFloat(static_cast<uint32_t>(r.value()));
                 return node;
             }
@@ -173,7 +182,11 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
             if (it == obj->end()) return Status::error(ErrorCode::InvalidFormat, "Missing 'v'");
             auto r = it->second.toDouble();
             if (!r) return r.status();
-            node->payload = static_cast<float>(r.value());
+            float fVal = 0.0f;
+            if (!checkedDoubleToFloat(r.value(), fVal)) {
+                return Status::error(ErrorCode::TypeMismatch, "Fixed32 value overflows float32");
+            }
+            node->payload = fVal;
             return node;
         }
         case WireType::Fixed64: {
@@ -201,10 +214,20 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                 isUtf8 = (*encIt->second.asString() == "utf8");
             }
             if (isUtf8) {
+                if (s.size() > limits.maxStringBytes) {
+                    return Status::error(ErrorCode::LimitExceeded, "Dynamic JSON string exceeds maxStringBytes");
+                }
+                bSt = budget.tryReserve(s.size());
+                if (!bSt) return bSt;
                 node->payload = std::vector<uint8_t>(s.begin(), s.end());
             } else {
                 auto dec = decodeBase64(s);
                 if (!dec) return dec.status();
+                if (dec.value().size() > limits.maxStringBytes) {
+                    return Status::error(ErrorCode::LimitExceeded, "Dynamic JSON bytes exceed maxStringBytes");
+                }
+                bSt = budget.tryReserve(dec.value().size());
+                if (!bSt) return bSt;
                 node->payload = std::move(dec.value());
             }
             return node;
@@ -220,13 +243,20 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
             }
             if (auto it = obj->find("version"); it != obj->end()) {
                 auto r = it->second.toUInt64();
-                if (r) sd.schemaVersion = static_cast<SchemaVersion>(r.value());
+                if (!r || r.value() > 0xFFFFFFFFULL) {
+                    return Status::error(ErrorCode::InvalidFormat, "Invalid Struct version in Dynamic JSON");
+                }
+                sd.schemaVersion = static_cast<SchemaVersion>(r.value());
             }
             auto fIt = obj->find("fields");
             if (fIt == obj->end() || !fIt->second.isArray()) {
                 return Status::error(ErrorCode::InvalidFormat, "Missing 'fields' in DynamicStruct JSON");
             }
-            for (const auto& fVal : *fIt->second.asArray()) {
+            const auto& fieldsArr = *fIt->second.asArray();
+            if (fieldsArr.size() > limits.maxStructFields) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicStruct JSON field count exceeds limit");
+            }
+            for (const auto& fVal : fieldsArr) {
                 const auto* fo = fVal.asObject();
                 if (fo == nullptr) return Status::error(ErrorCode::InvalidFormat, "Invalid field object");
                 auto idIt = fo->find("id");
@@ -235,12 +265,16 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                     return Status::error(ErrorCode::InvalidFormat, "Missing field id or value");
                 }
                 auto idRes = idIt->second.toUInt64();
-                if (!idRes) return idRes.status();
+                if (!idRes || idRes.value() == 0 || idRes.value() > 65535ULL) {
+                    return Status::error(ErrorCode::InvalidFormat, "FieldId out of [1, 65535] range");
+                }
                 std::string fname;
                 if (auto nIt = fo->find("name"); nIt != fo->end() && nIt->second.isString()) {
                     fname = *nIt->second.asString();
                 }
-                auto child = jsonToDynamicNode(valIt->second, depth + 1, limits);
+                bSt = budget.tryReserve(sizeof(DynamicField) + fname.size());
+                if (!bSt) return bSt;
+                auto child = jsonToDynamicNode(valIt->second, depth + 1, limits, budget);
                 if (!child) return child.status();
                 sd.fields.push_back(DynamicField{
                     static_cast<FieldId>(idRes.value()), std::move(fname), child.value()});
@@ -256,12 +290,16 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                 return Status::error(ErrorCode::InvalidFormat, "Invalid Sequence in Dynamic JSON");
             }
             auto ewRes = ewIt->second.toUInt64();
-            if (!ewRes || !isValidWireType(static_cast<uint8_t>(ewRes.value()))) {
+            if (!ewRes || ewRes.value() > 255ULL || !isValidWireType(static_cast<uint8_t>(ewRes.value()))) {
                 return Status::error(ErrorCode::InvalidFormat, "Invalid elemWt");
             }
             seq.elemWireType = static_cast<WireType>(ewRes.value());
-            for (const auto& e : *elIt->second.asArray()) {
-                auto child = jsonToDynamicNode(e, depth + 1, limits);
+            const auto& elems = *elIt->second.asArray();
+            if (elems.size() > limits.maxSequenceElements) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicSequence JSON exceeds maxSequenceElements");
+            }
+            for (const auto& e : elems) {
+                auto child = jsonToDynamicNode(e, depth + 1, limits, budget);
                 if (!child) return child.status();
                 seq.elements.push_back(child.value());
             }
@@ -278,13 +316,28 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
             }
             auto kRes = kIt->second.toUInt64();
             auto cRes = cIt->second.toUInt64();
-            if (!kRes || !cRes || !isValidBulkPodKind(static_cast<uint8_t>(kRes.value()))) {
+            if (!kRes || !cRes || kRes.value() > 255ULL ||
+                !isValidBulkPodKind(static_cast<uint8_t>(kRes.value()))) {
                 return Status::error(ErrorCode::InvalidFormat, "Invalid BulkPod metadata");
+            }
+            if (cRes.value() > limits.maxSequenceElements) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicBulkPod count exceeds maxSequenceElements");
             }
             bp.kind = static_cast<BulkPodKind>(kRes.value());
             bp.count = cRes.value();
+            uint64_t expectedBytes = 0;
+            if (!AllocationBudget::multiplyChecked(bp.count, bulkPodElementSize(bp.kind), expectedBytes)) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicBulkPod byte size overflow");
+            }
+            bSt = budget.tryReserve(expectedBytes);
+            if (!bSt) return bSt;
             auto dec = decodeBase64(*rIt->second.asString());
             if (!dec) return dec.status();
+            if (dec.value().size() != expectedBytes) {
+                return Status::error(
+                    ErrorCode::InvalidFormat,
+                    "DynamicBulkPod rawBase64 byte length does not match count * elementSize");
+            }
             bp.rawLittleEndianBytes = std::move(dec.value());
             node->payload = std::move(bp);
             return node;
@@ -299,10 +352,18 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
             }
             auto kwRes = kwIt->second.toUInt64();
             auto vwRes = vwIt->second.toUInt64();
-            if (!kwRes || !vwRes) return Status::error(ErrorCode::InvalidFormat, "Invalid Map WireTypes");
+            if (!kwRes || !vwRes || kwRes.value() > 255ULL || vwRes.value() > 255ULL ||
+                !isValidWireType(static_cast<uint8_t>(kwRes.value())) ||
+                !isValidWireType(static_cast<uint8_t>(vwRes.value()))) {
+                return Status::error(ErrorCode::InvalidFormat, "Invalid Map WireTypes");
+            }
             md.keyWireType = static_cast<WireType>(kwRes.value());
             md.valWireType = static_cast<WireType>(vwRes.value());
-            for (const auto& entryVal : *enIt->second.asArray()) {
+            const auto& entriesArr = *enIt->second.asArray();
+            if (entriesArr.size() > limits.maxSequenceElements) {
+                return Status::error(ErrorCode::LimitExceeded, "DynamicMap JSON exceeds maxSequenceElements");
+            }
+            for (const auto& entryVal : entriesArr) {
                 const auto* eo = entryVal.asObject();
                 if (eo == nullptr) return Status::error(ErrorCode::InvalidFormat, "Invalid map entry");
                 auto kIt = eo->find("k");
@@ -310,9 +371,11 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                 if (kIt == eo->end() || vIt == eo->end()) {
                     return Status::error(ErrorCode::InvalidFormat, "Missing k/v in map entry");
                 }
-                auto kn = jsonToDynamicNode(kIt->second, depth + 1, limits);
+                bSt = budget.tryReserve(sizeof(DynamicMapEntry));
+                if (!bSt) return bSt;
+                auto kn = jsonToDynamicNode(kIt->second, depth + 1, limits, budget);
                 if (!kn) return kn.status();
-                auto vn = jsonToDynamicNode(vIt->second, depth + 1, limits);
+                auto vn = jsonToDynamicNode(vIt->second, depth + 1, limits, budget);
                 if (!vn) return vn.status();
                 md.entries.push_back(DynamicMapEntry{kn.value(), vn.value()});
             }
@@ -331,9 +394,12 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                     return Status::error(ErrorCode::InvalidFormat, "Invalid Optional in Dynamic JSON");
                 }
                 auto iwRes = iwIt->second.toUInt64();
-                if (!iwRes) return iwRes.status();
+                if (!iwRes || iwRes.value() > 255ULL ||
+                    !isValidWireType(static_cast<uint8_t>(iwRes.value()))) {
+                    return Status::error(ErrorCode::InvalidFormat, "Invalid innerWt in Optional");
+                }
                 od.innerWireType = static_cast<WireType>(iwRes.value());
-                auto child = jsonToDynamicNode(vIt->second, depth + 1, limits);
+                auto child = jsonToDynamicNode(vIt->second, depth + 1, limits, budget);
                 if (!child) return child.status();
                 od.value = child.value();
             }
@@ -356,9 +422,12 @@ Result<std::shared_ptr<DynamicNode>> jsonToDynamicNode(
                     return Status::error(ErrorCode::InvalidFormat, "Invalid Variant in Dynamic JSON");
                 }
                 auto iwRes = iwIt->second.toUInt64();
-                if (!iwRes) return iwRes.status();
+                if (!iwRes || iwRes.value() > 255ULL ||
+                    !isValidWireType(static_cast<uint8_t>(iwRes.value()))) {
+                    return Status::error(ErrorCode::InvalidFormat, "Invalid innerWt in Variant");
+                }
                 vd.innerWireType = static_cast<WireType>(iwRes.value());
-                auto child = jsonToDynamicNode(vIt->second, depth + 1, limits);
+                auto child = jsonToDynamicNode(vIt->second, depth + 1, limits, budget);
                 if (!child) return child.status();
                 vd.value = child.value();
             }
@@ -416,7 +485,8 @@ Result<DynamicDocument> jsonValueToDynamicDocument(
         doc.schema = std::move(schemaRes.value());
     }
 
-    auto rootNode = jsonToDynamicNode(rootIt->second, 0, limits);
+    AllocationBudget budget(limits.maxTotalAllocationBytes);
+    auto rootNode = jsonToDynamicNode(rootIt->second, 0, limits, budget);
     if (!rootNode) return rootNode.status();
     doc.root = rootNode.value();
     return doc;

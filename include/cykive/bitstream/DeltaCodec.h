@@ -173,7 +173,7 @@ private:
     }
 
     template <typename T>
-    static Status readBinaryBlobValue(T& out, BitReader& reader, const DeltaOptions& opts) {
+    static Status readBinaryBlobValue(T& out, BitReader& reader, const DeltaOptions& opts, uint32_t depth = 0) {
         uint64_t byteLen = 0;
         Status st = reader.readVarUIntAligned(byteLen);
         if (!st) return st;
@@ -189,6 +189,7 @@ private:
         ro.typeRegistry = opts.typeRegistry;
         BinaryReader br(slice, ro);
         br.setBudget(reader.budget());
+        br.setDepth(depth);
         st = br.readValue(wireTypeOf<T>(), out);
         reader.budget() = br.budget();
         return st;
@@ -201,6 +202,9 @@ private:
         BitWriter& writer,
         const DeltaOptions& opts,
         uint32_t depth) {
+        if (depth > opts.limits.maxDepth) {
+            return Status::error(ErrorCode::DepthLimitExceeded, "Delta write max depth exceeded");
+        }
         using U = std::remove_cvref_t<T>;
         if constexpr (HasTypeSchema<U>) {
             return writeStructDelta(baseVal, curVal, writer, opts, depth + 1);
@@ -285,6 +289,9 @@ private:
         BitReader& reader,
         const DeltaOptions& opts,
         uint32_t depth) {
+        if (depth > opts.limits.maxDepth) {
+            return Status::error(ErrorCode::DepthLimitExceeded, "Delta apply max depth exceeded");
+        }
         using U = std::remove_cvref_t<T>;
         if constexpr (HasTypeSchema<U>) {
             return applyStructDelta(targetVal, reader, opts, depth + 1);
@@ -308,7 +315,7 @@ private:
                 }
                 return Status::ok();
             }
-            return readBinaryBlobValue(targetVal, reader, opts);
+            return readBinaryBlobValue(targetVal, reader, opts, depth);
         } else if constexpr (kIsStdArray<U>) {
             bool masked = false;
             Status st = reader.readBit(masked);
@@ -329,7 +336,7 @@ private:
                 }
                 return Status::ok();
             }
-            return readBinaryBlobValue(targetVal, reader, opts);
+            return readBinaryBlobValue(targetVal, reader, opts, depth);
         } else if constexpr (kIsMapLike<U>) {
             using KeyT = typename U::key_type;
             using ValT = typename U::mapped_type;
@@ -341,7 +348,7 @@ private:
             }
             for (uint64_t i = 0; i < removedCount; ++i) {
                 KeyT rk{};
-                st = readBinaryBlobValue(rk, reader, opts);
+                st = readBinaryBlobValue(rk, reader, opts, depth + 1);
                 if (!st) return st;
                 targetVal.erase(rk);
             }
@@ -361,15 +368,15 @@ private:
             for (uint64_t i = 0; i < upsertedCount; ++i) {
                 KeyT k{};
                 ValT v{};
-                st = readBinaryBlobValue(k, reader, opts);
+                st = readBinaryBlobValue(k, reader, opts, depth + 1);
                 if (!st) return st;
-                st = readBinaryBlobValue(v, reader, opts);
+                st = readBinaryBlobValue(v, reader, opts, depth + 1);
                 if (!st) return st;
                 targetVal.insert_or_assign(std::move(k), std::move(v));
             }
             return Status::ok();
         } else {
-            return readBinaryBlobValue(targetVal, reader, opts);
+            return readBinaryBlobValue(targetVal, reader, opts, depth);
         }
     }
 

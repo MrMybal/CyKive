@@ -77,9 +77,10 @@ Status BitWriter::writeRangedInt(int64_t value, int64_t minVal, int64_t maxVal) 
     }
     if (value < minVal) value = minVal;
     if (value > maxVal) value = maxVal;
-    const uint64_t range = static_cast<uint64_t>(maxVal - minVal);
+    // Unsigned subtraction avoids signed int64_t overflow UB across [INT64_MIN, INT64_MAX].
+    const uint64_t range = static_cast<uint64_t>(maxVal) - static_cast<uint64_t>(minVal);
     const uint32_t bits = bitsRequiredForRange(range);
-    const uint64_t offset = static_cast<uint64_t>(value - minVal);
+    const uint64_t offset = static_cast<uint64_t>(value) - static_cast<uint64_t>(minVal);
     return writeBits(offset, bits);
 }
 
@@ -88,7 +89,8 @@ Status BitWriter::writeQuantizedFloat(
     float minVal,
     float maxVal,
     uint32_t bitCount) {
-    if (bitCount == 0 || bitCount > 31 || !(maxVal > minVal)) {
+    if (bitCount == 0 || bitCount > 31 || !std::isfinite(minVal) || !std::isfinite(maxVal) ||
+        !(maxVal > minVal)) {
         return Status::error(ErrorCode::InvalidArgument, "Invalid writeQuantizedFloat parameters");
     }
     if (!std::isfinite(value)) {

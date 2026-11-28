@@ -64,6 +64,9 @@ public:
             }
         }
 
+        if (bytes > (static_cast<size_t>(-1) - alignment)) {
+            return nullptr;
+        }
         const size_t minBlock = bytes + alignment;
         const size_t blockSize = minBlock > defaultBlockSize_ ? minBlock : defaultBlockSize_;
         Block newBlock;
@@ -169,12 +172,16 @@ private:
         }
         const uintptr_t baseAddr = reinterpret_cast<uintptr_t>(base);
         const uintptr_t curAddr = baseAddr + offset;
-        const uintptr_t alignedAddr = (curAddr + (alignment - 1)) & ~(alignment - 1);
-        const size_t newOffset = static_cast<size_t>(alignedAddr - baseAddr) + bytes;
-        if (newOffset > capacity || newOffset < offset) {
+        const uintptr_t alignMask = static_cast<uintptr_t>(alignment - 1);
+        if (curAddr > static_cast<uintptr_t>(-1) - alignMask) {
             return nullptr;
         }
-        offset = newOffset;
+        const uintptr_t alignedAddr = (curAddr + alignMask) & ~alignMask;
+        const size_t alignedOffset = static_cast<size_t>(alignedAddr - baseAddr);
+        if (alignedOffset > capacity || bytes > capacity - alignedOffset) {
+            return nullptr;
+        }
+        offset = alignedOffset + bytes;
         return reinterpret_cast<void*>(alignedAddr);
     }
 

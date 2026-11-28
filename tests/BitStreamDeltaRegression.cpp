@@ -72,14 +72,27 @@ void testBitPackingAndQuantization(test::TestContext& ctx) {
     CYKIVE_CHECK(ctx, bw.writeBits(0x123456789ULL, 37).isOk());
     CYKIVE_CHECK(ctx, bw.writeRangedInt(-15, -50, 50).isOk());
     CYKIVE_CHECK(ctx, bw.writeRangedInt(50, -50, 50).isOk());
+    // Self-audit #9: Full int64 range [INT64_MIN, INT64_MAX] must not trigger signed overflow UB.
+    const int64_t kI64Min = (std::numeric_limits<int64_t>::min)();
+    const int64_t kI64Max = (std::numeric_limits<int64_t>::max)();
+    CYKIVE_CHECK(ctx, bw.writeRangedInt(kI64Min, kI64Min, kI64Max).isOk());
+    CYKIVE_CHECK(ctx, bw.writeRangedInt(kI64Max, kI64Min, kI64Max).isOk());
+    CYKIVE_CHECK(ctx, bw.writeRangedInt(-42, kI64Min, kI64Max).isOk());
     CYKIVE_CHECK(ctx, bw.writeQuantizedFloat(0.375f, 0.0f, 1.0f, 12).isOk());
     CYKIVE_CHECK(ctx, bw.writeQuantizedFloat(-12.5f, -100.0f, 100.0f, 16).isOk());
+
+    // Self-audit #10: Non-finite bounds rejected in writeQuantizedFloat.
+    BitWriter badQ;
+    CYKIVE_CHECK_EQ(
+        ctx,
+        badQ.writeQuantizedFloat(0.0f, -std::numeric_limits<float>::infinity(), 1.0f, 8).code,
+        ErrorCode::InvalidArgument);
 
     const auto buf = bw.takeBuffer();
     BitReader br(buf);
     bool b0 = false, b1 = true;
     uint64_t v7 = 0, v37 = 0;
-    int64_t r0 = 0, r1 = 0;
+    int64_t r0 = 0, r1 = 0, rMin = 0, rMax = 0, rMid = 0;
     float q0 = 0.0f, q1 = 0.0f;
 
     CYKIVE_CHECK(ctx, br.readBit(b0).isOk() && b0 == true);
@@ -88,6 +101,9 @@ void testBitPackingAndQuantization(test::TestContext& ctx) {
     CYKIVE_CHECK(ctx, br.readBits(37, v37).isOk() && v37 == 0x123456789ULL);
     CYKIVE_CHECK(ctx, br.readRangedInt(-50, 50, r0).isOk() && r0 == -15);
     CYKIVE_CHECK(ctx, br.readRangedInt(-50, 50, r1).isOk() && r1 == 50);
+    CYKIVE_CHECK(ctx, br.readRangedInt(kI64Min, kI64Max, rMin).isOk() && rMin == kI64Min);
+    CYKIVE_CHECK(ctx, br.readRangedInt(kI64Min, kI64Max, rMax).isOk() && rMax == kI64Max);
+    CYKIVE_CHECK(ctx, br.readRangedInt(kI64Min, kI64Max, rMid).isOk() && rMid == -42);
     CYKIVE_CHECK(ctx, br.readQuantizedFloat(0.0f, 1.0f, 12, q0).isOk());
     CYKIVE_CHECK(ctx, std::abs(q0 - 0.375f) < 1e-3f);
     CYKIVE_CHECK(ctx, br.readQuantizedFloat(-100.0f, 100.0f, 16, q1).isOk());

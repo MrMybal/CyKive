@@ -85,7 +85,7 @@ Status BitReader::readRangedInt(int64_t minVal, int64_t maxVal, int64_t& out) {
     if (minVal > maxVal) {
         return Status::error(ErrorCode::InvalidArgument, "readRangedInt: minVal > maxVal");
     }
-    const uint64_t range = static_cast<uint64_t>(maxVal - minVal);
+    const uint64_t range = static_cast<uint64_t>(maxVal) - static_cast<uint64_t>(minVal);
     const uint32_t bits = bitsRequiredForRange(range);
     uint64_t offset = 0;
     Status st = readBits(bits, offset);
@@ -93,7 +93,7 @@ Status BitReader::readRangedInt(int64_t minVal, int64_t maxVal, int64_t& out) {
     if (offset > range) {
         return Status::error(ErrorCode::InvalidFormat, "Decoded ranged int exceeds maxVal");
     }
-    out = minVal + static_cast<int64_t>(offset);
+    out = static_cast<int64_t>(static_cast<uint64_t>(minVal) + offset);
     return Status::ok();
 }
 
@@ -102,7 +102,8 @@ Status BitReader::readQuantizedFloat(
     float maxVal,
     uint32_t bitCount,
     float& out) {
-    if (bitCount == 0 || bitCount > 31 || !(maxVal > minVal)) {
+    if (bitCount == 0 || bitCount > 31 || !std::isfinite(minVal) || !std::isfinite(maxVal) ||
+        !(maxVal > minVal)) {
         return Status::error(ErrorCode::InvalidArgument, "Invalid readQuantizedFloat parameters");
     }
     uint64_t quant = 0;

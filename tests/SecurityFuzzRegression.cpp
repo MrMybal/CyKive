@@ -437,6 +437,50 @@ void testOomBombsAndMalformedInputs(test::TestContext& ctx) {
         CYKIVE_CHECK(ctx, sawRemovedA);
         CYKIVE_CHECK(ctx, sawAddedB);
     }
+
+    // 14) Self-audit: BulkPodArray F64 (1e100) into integer vector rejected without UB!
+    {
+        std::vector<double> huge = {1e100};
+        BinaryWriter bw;
+        CYKIVE_CHECK(ctx, bw.writeValue(huge).isOk());
+        BinaryReader br(bw.buffer());
+        std::vector<int32_t> ints;
+        CYKIVE_CHECK_EQ(ctx, br.readValue(WireType::BulkPodArray, ints).code, ErrorCode::TypeMismatch);
+    }
+
+    // 15) Self-audit: Convert.cpp rejects wt=256 truncation, BulkPod count/size mismatch, and JSON byte [300].
+    {
+        auto badWt = convertDynamicJsonToBinary(R"({"root":{"wt":256,"v":1}})");
+        CYKIVE_CHECK_EQ(ctx, badWt.status().code, ErrorCode::InvalidFormat);
+
+        auto badBulk = convertDynamicJsonToBinary(
+            R"({"root":{"wt":5,"version":1,"fields":[{"id":1,"name":"x","value":{"wt":7,"kind":8,"count":100,"rawBase64":""}}]}})");
+        CYKIVE_CHECK_EQ(ctx, badBulk.status().code, ErrorCode::InvalidFormat);
+
+        auto badByteArr = JsonReader::readFromString<FuzzDoc>(R"({"blob":[300]})");
+        CYKIVE_CHECK_EQ(ctx, badByteArr.status().code, ErrorCode::TypeMismatch);
+    }
+
+    // 16) Self-audit: Trailing garbage after root Struct is rejected.
+    {
+        FuzzDoc sample = makeSampleDoc();
+        auto bytes = BinaryWriter::writeDocument(sample).value();
+        // Append 1 trailing byte and update payloadSize + checksum so framing is valid but root has trailing garbage.
+        bytes.push_back(0xAA);
+        const uint64_t newPayloadSize = bytes.size() - kFileHeaderSize;
+        storeLe64(bytes.data() + 24, newPayloadSize);
+        const uint64_t newCrc = xxh64(bytes.data() + kFileHeaderSize, static_cast<size_t>(newPayloadSize), 0ULL);
+        storeLe64(bytes.data() + 32, newCrc);
+        FuzzDoc out;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(bytes, out).code, ErrorCode::InvalidFormat);
+    }
+
+    // 17) Self-audit: Arena::allocate overflow protection on SIZE_MAX.
+    {
+        alignas(16) std::array<uint8_t, 64> buf{};
+        Arena fixed(buf.data(), buf.size());
+        CYKIVE_CHECK(ctx, fixed.allocate(static_cast<size_t>(-1) - 4, 16) == nullptr);
+    }
 }
 
 void testDeterministicMutationFuzzing(test::TestContext& ctx) {

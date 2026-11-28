@@ -49,6 +49,7 @@ public:
     [[nodiscard]] const FieldPath& fieldPath() const noexcept { return path_; }
     [[nodiscard]] AllocationBudget& budget() noexcept { return budget_; }
     void setBudget(const AllocationBudget& budget) noexcept { budget_ = budget; }
+    void setDepth(uint32_t depth) noexcept { depth_ = depth; }
     [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
 
     class DepthScope {
@@ -504,6 +505,9 @@ public:
                 }
             }
         }
+        if (body.remaining() != 0) {
+            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in Struct body", path_);
+        }
         return Status::ok();
     }
 
@@ -579,7 +583,12 @@ public:
             if (!st) return st;
         }
 
-        return reader.readStruct(out);
+        st = reader.readStruct(out);
+        if (!st) return st;
+        if (reader.remaining() != 0) {
+            return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes after root Struct");
+        }
+        return Status::ok();
     }
 
     template <HasTypeSchema T>
@@ -774,7 +783,14 @@ private:
             uint64_t bits = 0;
             Status st = readLe64(bits);
             if (!st) return st;
-            out = static_cast<FloatT>(leBitsToDouble(bits));
+            const double d = leBitsToDouble(bits);
+            if constexpr (std::is_same_v<FloatT, float>) {
+                if (!checkedDoubleToFloat(d, out)) {
+                    return Status::error(ErrorCode::TypeMismatch, "Double overflows float32", path_);
+                }
+            } else {
+                out = d;
+            }
             return Status::ok();
         }
         if (wt == WireType::VarIntSigned) {
@@ -794,6 +810,42 @@ private:
         return Status::error(ErrorCode::TypeMismatch, "Incompatible WireType for floating-point", path_);
     }
 
+    template <typename SrcVal, typename DstElem>
+    [[nodiscard]] static bool checkedBulkConvert(SrcVal v, DstElem& out) noexcept {
+        if constexpr (std::is_same_v<SrcVal, DstElem>) {
+            out = v;
+            return true;
+        } else if constexpr (std::is_floating_point_v<DstElem>) {
+            if constexpr (std::is_same_v<SrcVal, double> && std::is_same_v<DstElem, float>) {
+                return checkedDoubleToFloat(v, out);
+            } else {
+                out = static_cast<DstElem>(v);
+                return true;
+            }
+        } else if constexpr (std::is_signed_v<DstElem>) {
+            int64_t wide = 0;
+            if constexpr (std::is_floating_point_v<SrcVal>) {
+                if (!checkedDoubleToInt64(static_cast<double>(v), wide, false)) return false;
+            } else if constexpr (std::is_unsigned_v<SrcVal>) {
+                if (!checkedUInt64ToInt64(static_cast<uint64_t>(v), wide)) return false;
+            } else {
+                wide = static_cast<int64_t>(v);
+            }
+            return checkedNarrowSigned<DstElem>(wide, out);
+        } else {
+            uint64_t wide = 0;
+            if constexpr (std::is_floating_point_v<SrcVal>) {
+                if (!checkedDoubleToUInt64(static_cast<double>(v), wide, false)) return false;
+            } else if constexpr (std::is_signed_v<SrcVal>) {
+                if (v < 0) return false;
+                wide = static_cast<uint64_t>(v);
+            } else {
+                wide = static_cast<uint64_t>(v);
+            }
+            return checkedNarrowUnsigned<DstElem>(wide, out);
+        }
+    }
+
     template <typename DstElem>
     [[nodiscard]] Status decodeBulkPodElements(
         BulkPodKind srcKind,
@@ -809,34 +861,54 @@ private:
         const uint8_t* src = raw.data();
         switch (srcKind) {
             case BulkPodKind::U8:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(src[i]);
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(src[i], dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U8 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::I8:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(static_cast<int8_t>(src[i]));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(static_cast<int8_t>(src[i]), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I8 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::U16:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(loadLe16(src + i * 2));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(loadLe16(src + i * 2), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U16 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::I16:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(static_cast<int16_t>(loadLe16(src + i * 2)));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(static_cast<int16_t>(loadLe16(src + i * 2)), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I16 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::U32:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(loadLe32(src + i * 4));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(loadLe32(src + i * 4), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U32 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::I32:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(static_cast<int32_t>(loadLe32(src + i * 4)));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(static_cast<int32_t>(loadLe32(src + i * 4)), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I32 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::U64:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(loadLe64(src + i * 8));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(loadLe64(src + i * 8), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod U64 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::I64:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(static_cast<int64_t>(loadLe64(src + i * 8)));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(static_cast<int64_t>(loadLe64(src + i * 8)), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod I64 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::F32:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(leBitsToFloat(loadLe32(src + i * 4)));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(leBitsToFloat(loadLe32(src + i * 4)), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F32 conversion out of range", path_);
                 return Status::ok();
             case BulkPodKind::F64:
-                for (size_t i = 0; i < count; ++i) dst[i] = static_cast<DstElem>(leBitsToDouble(loadLe64(src + i * 8)));
+                for (size_t i = 0; i < count; ++i)
+                    if (!checkedBulkConvert(leBitsToDouble(loadLe64(src + i * 8)), dst[i]))
+                        return Status::error(ErrorCode::TypeMismatch, "BulkPod F64 conversion out of range", path_);
                 return Status::ok();
         }
         return Status::error(ErrorCode::InvalidFormat, "Unknown BulkPodKind", path_);
@@ -985,6 +1057,12 @@ private:
             return Status::error(ErrorCode::InvalidFormat, "Invalid element WireType in Array", path_);
         }
         const WireType elemWt = static_cast<WireType>(rawElemWt);
+        if (elemWt == WireType::Null && count > 0) {
+            return Status::error(ErrorCode::TypeMismatch, "Null element WireType in fixed array Sequence", path_);
+        }
+        if (count > sub.remaining()) {
+            return Status::error(ErrorCode::UnexpectedEof, "Array sequence element count exceeds remaining bytes", path_);
+        }
         for (size_t i = 0; i < N; ++i) {
             out[i] = Elem{};
         }
