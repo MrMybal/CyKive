@@ -94,4 +94,3 @@ struct TypeSchema<fz::Doc> {
     }
 };
 } // namespace cykive
-
