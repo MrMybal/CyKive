@@ -1050,7 +1050,7 @@ private:
         std::span<const uint8_t> raw,
         DstElem* dst,
         size_t count) const {
-        if constexpr (kIsLittleEndian) {
+        if constexpr (kNativeLittleEndianFastPath) {
             if (srcKind == BulkPodTraits<DstElem>::kKind) {
                 bulkCopyBytes(dst, raw.data(), raw.size());
                 return Status::ok();

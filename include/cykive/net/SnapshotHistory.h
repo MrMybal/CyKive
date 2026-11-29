@@ -2,38 +2,57 @@
 
 // Netcode snapshot helpers built on DeltaCodec's public API (header-only, no extra dependency).
 //
-//   SnapshotHistory<T>   fixed-capacity ring of (tick, std::vector<T>) snapshots plus, on the
-//                        server, the last tick each client acknowledged (its delta baseline).
+//   SnapshotEntity<T>    one entity of a snapshot: a stable uint32 id plus its state.
+//   Snapshot<T>          std::vector<SnapshotEntity<T>>, sorted by strictly increasing id.
+//   SnapshotHistory<T>   fixed-capacity ring of (tick, Snapshot<T>) plus, on the server, the
+//                        last tick each client acknowledged (its delta baseline).
 //   encodeSnapshot       writes one snapshot packet, as a delta against a baseline snapshot
 //                        when one is given, otherwise as a full snapshot.
 //   decodeSnapshot       reads a packet, applies it on top of the referenced baseline taken
 //                        from the receiver's history and stores the result in that history.
 //
-// Packet layout (BitWriter, LSB first):
-//   [hasBaseline:1] [baselineTick:32 when hasBaseline] [tick:32] [entityCount:varint]
+// Entities are matched by id, never by position: spawning and despawning entities keeps the
+// packet a delta. Relative to the baseline, a packet lists the removed entities, then every
+// current entity, either "existing" (delta body against the baseline entity with the same id;
+// an unchanged entity costs 1 bit, 2 while spawned entities remain to be interleaved) or "new"
+// (its id plus a delta body against a default-constructed T). T's default constructor must
+// therefore produce the same value on both ends. A full snapshot is a packet whose baseline is
+// the empty snapshot: every entity is "new".
+//
+// Packet layout (BitWriter, LSB first; gamma(v) = Elias gamma code of v + 1, written as
+// (n-1) zero bits, a one bit, then the n-1 low bits of v + 1, where n = bit_width(v + 1);
+// gamma(0) is a single bit):
+//   [hasBaseline:1] [baselineTick:32 when hasBaseline] [tick:32]
 //   [DeltaCodec header: TypeId/SchemaVersion fingerprint, 32 bits, once per packet]
-//   entityCount x DeltaCodec::writeDeltaBody(baseline[i], current[i])
-// The varint is little-endian groups of 7 bits, each followed by a continuation bit.
+//   when hasBaseline: [removedCount:gamma] removedCount x [gamma(position gap)]
+//       positions index the baseline snapshot, ascending; gap = position - (previous + 1)
+//   [spawnedCount:gamma]
+//   then, for each entity of the snapshot in ascending id order:
+//       [isNew:1]   only while both spawned and kept entities remain (otherwise implied)
+//       new:        [gamma(id - (previousId + 1))] (previousId + 1 = 0 for the first entity)
+//                   DeltaCodec::writeDeltaBody(T{}, state)
+//       existing:   the id is the next kept baseline entity's id;
+//                   DeltaCodec::writeDeltaBody(baselineState, state)
 //
-// A full snapshot is a delta against a default-constructed T, so T's default constructor must
-// produce the same value on both ends (fields equal to their default cost a single bit).
-//
-// Entities are identified by their index in the vector. When the entity count changes, the
-// encoder falls back to a full snapshot automatically; if entities are reordered, added or
-// removed in the middle, send a full snapshot (pass no baseline) or keep a stable id -> index
-// mapping in the application so indices stay meaningful between ticks.
-//
-// Ticks are uint32_t and must be strictly increasing; wraparound is not handled (at 60 Hz a
-// uint32 tick lasts ~2.2 years; restart the session or reset the histories before it wraps).
+// Ticks are uint32_t compared with serial-number arithmetic (RFC 1982 style): `a` is newer
+// than `b` when int32_t(a - b) > 0, so ticks may wrap around 0xFFFFFFFF -> 0. Every tick that
+// is compared (pushed ticks, baselines, acknowledgements) must lie within less than 2^31 ticks
+// of the others (~1.1 years at 60 Hz); a history drops entries that fall half a range behind
+// the newest tick. A receiver that falls more than 2^31 ticks behind sees every packet as
+// stale and must clear() its history.
 // Use the same history capacity on the server and the clients: a baseline the client already
 // evicted is reported as DeltaIncompatible and the client must wait for a full snapshot (the
 // server sends one automatically once that baseline leaves its own history too).
 //
 // Allocation: with a reused BitWriter whose buffer already grew, encodeSnapshot itself does
-// not allocate (DeltaCodec may still allocate for blob-encoded fields such as strings or maps).
-// Pushing into the history copies the snapshot into a ring slot, reusing that slot's storage.
+// not allocate. Decoding writes into a spare ring slot (the history keeps capacity + 1
+// snapshots of storage) by copy-assignment, so once every slot has held a snapshot of the
+// same size, decoding a packet with an unchanged entity set does not allocate either
+// (DeltaCodec may still allocate for changed blob-encoded fields such as strings or maps).
+// A failed decode leaves the visible history unchanged: only the spare slot is overwritten.
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -52,46 +71,93 @@
 
 namespace cykive::net {
 
+// Serial-number comparison: true when tick `a` is newer than tick `b` (int32_t(a - b) > 0).
+// Meaningful only when both ticks are less than 2^31 apart.
+[[nodiscard]] constexpr bool isTickNewer(uint32_t a, uint32_t b) noexcept {
+    return static_cast<int32_t>(a - b) > 0;
+}
+
+template <typename T>
+struct SnapshotEntity {
+    uint32_t id = 0;
+    T state{};
+};
+
+// Entities sorted by strictly increasing id.
+template <typename T>
+using Snapshot = std::vector<SnapshotEntity<T>>;
+
+// True when the ids of `snapshot` are strictly increasing (required by every function here).
+template <typename T>
+[[nodiscard]] bool hasAscendingIds(const Snapshot<T>& snapshot) noexcept {
+    for (size_t i = 1; i < snapshot.size(); ++i) {
+        if (snapshot[i - 1].id >= snapshot[i].id) return false;
+    }
+    return true;
+}
+
+// State of entity `id` in `snapshot` (binary search), or nullptr when it is absent.
+template <typename T>
+[[nodiscard]] const T* findEntity(const Snapshot<T>& snapshot, uint32_t id) noexcept {
+    auto it = std::lower_bound(
+        snapshot.begin(), snapshot.end(), id,
+        [](const SnapshotEntity<T>& e, uint32_t key) { return e.id < key; });
+    return (it != snapshot.end() && it->id == id) ? &it->state : nullptr;
+}
+
+namespace detail {
+struct SnapshotDecoder;
+}
+
 template <HasTypeSchema T>
 class SnapshotHistory {
 public:
-    using Snapshot = std::vector<T>;
+    using Entity = SnapshotEntity<T>;
+    using Snapshot = net::Snapshot<T>;
     static constexpr size_t kDefaultCapacity = 64;
 
-    // A capacity of 0 is treated as 1.
+    // A capacity of 0 is treated as 1. One extra slot is allocated as decode scratch.
     explicit SnapshotHistory(size_t capacity = kDefaultCapacity)
-        : slots_(capacity == 0 ? 1 : capacity) {}
+        : capacity_(capacity == 0 ? 1 : capacity), slots_(capacity_ + 1) {}
 
-    [[nodiscard]] size_t capacity() const noexcept { return slots_.size(); }
+    [[nodiscard]] size_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] size_t size() const noexcept { return size_; }
     [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
 
-    // Stores a snapshot, evicting the oldest one when full. `tick` must be greater than the
-    // latest stored tick, otherwise InvalidArgument is returned and nothing changes.
+    // Stores a snapshot, evicting the oldest one when full. `tick` must be newer than the
+    // latest stored tick (serial arithmetic) and the ids strictly increasing, otherwise
+    // InvalidArgument is returned and nothing changes. The copy reuses a ring slot's storage.
     [[nodiscard]] Status push(uint32_t tick, const Snapshot& state) {
-        Status st = checkTick(tick);
+        Status st = checkPush(tick, state);
         if (!st) return st;
-        slots_[claimSlot(tick)].state = state;
+        spare() = state;
+        commitSpare(tick);
         return Status::ok();
     }
 
     [[nodiscard]] Status push(uint32_t tick, Snapshot&& state) {
-        Status st = checkTick(tick);
+        Status st = checkPush(tick, state);
         if (!st) return st;
-        slots_[claimSlot(tick)].state = std::move(state);
+        spare() = std::move(state);
+        commitSpare(tick);
         return Status::ok();
     }
 
     // Snapshot stored for `tick`, or nullptr when it was never stored or has been evicted.
-    // The pointer stays valid until the next push or clear().
+    // The pointer stays valid until the next push, successful decode or clear().
     [[nodiscard]] const Snapshot* find(uint32_t tick) const noexcept {
+        if (size_ == 0) return nullptr;
+        // Offsets from the oldest tick are strictly increasing and below 2^31 (see commitSpare).
+        const uint32_t base = at(0).tick;
+        const uint32_t key = tick - base;
         size_t lo = 0;
         size_t hi = size_;
-        while (lo < hi) { // ticks are strictly increasing from oldest to newest
+        while (lo < hi) {
             const size_t mid = lo + (hi - lo) / 2;
             const Slot& s = at(mid);
-            if (s.tick == tick) return &s.state;
-            if (s.tick < tick) {
+            const uint32_t off = s.tick - base;
+            if (off == key) return &s.state;
+            if (off < key) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -117,7 +183,8 @@ public:
     }
 
     // Drops every snapshot and every client acknowledgement (use after a tick restart, e.g. a
-    // new match: stale acks must not select a baseline the client never received).
+    // new match: stale acks must not select a baseline the client never received). Slot
+    // storage is kept for reuse.
     void clear() noexcept {
         head_ = 0;
         size_ = 0;
@@ -135,7 +202,8 @@ public:
             acked_.emplace(clientId, tick);
             return true;
         }
-        if (tick <= it->second) return false;
+        // An acknowledged tick that left the history is older than everything it holds.
+        if (contains(it->second) && !isTickNewer(tick, it->second)) return false;
         it->second = tick;
         return true;
     }
@@ -151,6 +219,8 @@ public:
     void forgetClient(uint32_t clientId) { acked_.erase(clientId); }
 
 private:
+    friend struct detail::SnapshotDecoder;
+
     struct Slot {
         uint32_t tick = 0;
         Snapshot state;
@@ -161,62 +231,80 @@ private:
     }
 
     [[nodiscard]] Status checkTick(uint32_t tick) const {
-        if (size_ != 0 && tick <= at(size_ - 1).tick) {
+        if (size_ != 0 && !isTickNewer(tick, at(size_ - 1).tick)) {
             return Status::error(
                 ErrorCode::InvalidArgument,
-                "SnapshotHistory ticks must be strictly increasing (stale, duplicate or wrapped tick)");
+                "SnapshotHistory ticks must be newer than the latest stored tick (stale or duplicate tick)");
         }
         return Status::ok();
     }
 
-    // Returns the physical slot that receives the new snapshot, evicting the oldest when full.
-    size_t claimSlot(uint32_t tick) noexcept {
-        size_t idx = 0;
-        if (size_ < slots_.size()) {
-            idx = (head_ + size_) % slots_.size();
-            ++size_;
-        } else {
-            idx = head_;
-            head_ = (head_ + 1) % slots_.size();
+    [[nodiscard]] Status checkPush(uint32_t tick, const Snapshot& state) const {
+        Status st = checkTick(tick);
+        if (!st) return st;
+        if (!hasAscendingIds(state)) {
+            return Status::error(ErrorCode::InvalidArgument, "Snapshot entity ids must be strictly increasing");
         }
-        slots_[idx].tick = tick;
-        return idx;
+        return Status::ok();
     }
 
+    // The slot after the newest one is never visible: decode and push write there first.
+    [[nodiscard]] Snapshot& spare() noexcept { return slots_[(head_ + size_) % slots_.size()].state; }
+
+    // Publishes the spare slot under `tick` (already validated by checkTick), evicting the
+    // oldest snapshot when full and every snapshot half a tick range or more behind `tick`.
+    void commitSpare(uint32_t tick) noexcept {
+        slots_[(head_ + size_) % slots_.size()].tick = tick;
+        if (size_ == capacity_) {
+            head_ = (head_ + 1) % slots_.size();
+        } else {
+            ++size_;
+        }
+        while (size_ > 1 && !isTickNewer(tick, at(0).tick)) {
+            head_ = (head_ + 1) % slots_.size();
+            --size_;
+        }
+    }
+
+    size_t capacity_ = kDefaultCapacity;
     std::vector<Slot> slots_;
     size_t head_ = 0;
     size_t size_ = 0;
     std::unordered_map<uint32_t, uint32_t> acked_;
+    std::vector<uint32_t> removedScratch_; // baseline positions removed by the packet being decoded
 };
 
 struct SnapshotPacketInfo {
     bool hasBaseline = false;
     uint32_t baselineTick = 0;
     uint32_t tick = 0;
-    uint64_t entityCount = 0;
+    uint64_t entityCount = 0;  // entities in the decoded snapshot
+    uint64_t removedCount = 0; // baseline entities absent from the snapshot
+    uint64_t spawnedCount = 0; // entities sent in full (all of them without a baseline)
 };
 
 namespace detail {
 
-inline void writeSnapshotVarUInt(BitWriter& w, uint64_t v) {
-    while (v >= 0x80U) {
-        w.writeBitsFast((v & 0x7FU) | 0x80U, 8);
-        v >>= 7U;
-    }
-    w.writeBitsFast(v, 8);
+// Elias gamma code of v + 1 (see the packet layout above). v must be below UINT64_MAX.
+inline void writeSnapshotGamma(BitWriter& w, uint64_t v) {
+    const uint64_t x = v + 1U;
+    const auto n = static_cast<uint32_t>(std::bit_width(x)); // 1..64
+    w.writeBitsFast(1ULL << (n - 1U), n);                     // n-1 zeros, then a one
+    w.writeBitsFast(x, n - 1U);                               // low bits; the top bit is implied
 }
 
-[[nodiscard]] inline bool readSnapshotVarUInt(BitReader& r, uint64_t& out) noexcept {
-    out = 0;
-    for (uint32_t shift = 0; shift < 64; shift += 7) {
-        uint64_t group = 0;
-        if (!r.tryReadBits(8, group)) return false;
-        const uint64_t payload = group & 0x7FU;
-        if (shift == 63 && payload > 1) return false; // would overflow 64 bits
-        out |= payload << shift;
-        if ((group & 0x80U) == 0) return true;
+[[nodiscard]] inline bool readSnapshotGamma(BitReader& r, uint64_t& out) noexcept {
+    uint32_t zeros = 0;
+    for (;;) {
+        bool bit = false;
+        if (!r.tryReadBit(bit)) return false;
+        if (bit) break;
+        if (++zeros > 63U) return false;
     }
-    return false;
+    uint64_t low = 0;
+    if (!r.tryReadBits(zeros, low)) return false;
+    out = ((1ULL << zeros) | low) - 1U;
+    return true;
 }
 
 template <typename T>
@@ -225,43 +313,237 @@ template <typename T>
     return value;
 }
 
+struct SnapshotDecoder {
+    // Decodes one packet into history.spare() without changing what the history exposes.
+    template <HasTypeSchema T>
+    [[nodiscard]] static Status decode(
+        BitReader& reader,
+        SnapshotHistory<T>& history,
+        const DeltaOptions& opts,
+        SnapshotPacketInfo& info) {
+        const auto eof = [] {
+            return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF in snapshot packet");
+        };
+        uint64_t bits = 0;
+        if (!reader.tryReadBit(info.hasBaseline)) return eof();
+        if (info.hasBaseline) {
+            if (!reader.tryReadBits(32, bits)) return eof();
+            info.baselineTick = static_cast<uint32_t>(bits);
+        }
+        if (!reader.tryReadBits(32, bits)) return eof();
+        info.tick = static_cast<uint32_t>(bits);
+
+        Status st = DeltaCodec::readDeltaHeader<T>(reader);
+        if (!st) return st;
+
+        if (const auto latest = history.latestTick(); latest && !isTickNewer(info.tick, *latest)) {
+            return Status::error(ErrorCode::InvalidArgument, "Stale or duplicate snapshot tick");
+        }
+        if (info.hasBaseline && !isTickNewer(info.tick, info.baselineTick)) {
+            return Status::error(ErrorCode::InvalidFormat, "Snapshot baseline tick is not older than its tick");
+        }
+
+        const Snapshot<T>* base = nullptr;
+        if (info.hasBaseline) {
+            base = history.find(info.baselineTick);
+            if (base == nullptr) {
+                return Status::error(ErrorCode::DeltaIncompatible, "Snapshot baseline tick is unknown or was evicted");
+            }
+        }
+        const uint64_t baseSize = base != nullptr ? static_cast<uint64_t>(base->size()) : 0U;
+
+        // Removed baseline positions. Every gap costs at least one bit: reject impossible
+        // counts before touching the scratch buffer.
+        std::vector<uint32_t>& removed = history.removedScratch_;
+        removed.clear();
+        info.removedCount = 0;
+        if (info.hasBaseline) {
+            if (!readSnapshotGamma(reader, info.removedCount)) return eof();
+            if (info.removedCount > baseSize) {
+                return Status::error(ErrorCode::InvalidFormat, "Snapshot removes more entities than its baseline holds");
+            }
+            if (info.removedCount > static_cast<uint64_t>(reader.bitsRemaining())) {
+                return Status::error(ErrorCode::LimitExceeded, "Snapshot removed count exceeds packet size");
+            }
+            st = reader.budget().tryReserve(info.removedCount * sizeof(uint32_t));
+            if (!st) return st;
+            removed.reserve(static_cast<size_t>(info.removedCount));
+            uint64_t next = 0;
+            for (uint64_t i = 0; i < info.removedCount; ++i) {
+                uint64_t gap = 0;
+                if (!readSnapshotGamma(reader, gap)) return eof();
+                if (gap >= baseSize - next) {
+                    return Status::error(ErrorCode::InvalidFormat, "Snapshot removed position is out of range");
+                }
+                const uint64_t pos = next + gap;
+                removed.push_back(static_cast<uint32_t>(pos));
+                next = pos + 1U;
+            }
+        }
+
+        if (!readSnapshotGamma(reader, info.spawnedCount)) return eof();
+        const uint64_t kept = baseSize - info.removedCount;
+        // A spawned entity costs at least 2 bits (id gap + body), a kept one at least 1 bit.
+        const uint64_t remainingBits = static_cast<uint64_t>(reader.bitsRemaining());
+        if (info.spawnedCount > opts.limits.maxSequenceElements ||
+            info.spawnedCount > remainingBits / 2U ||
+            kept > remainingBits - info.spawnedCount * 2U) {
+            return Status::error(ErrorCode::LimitExceeded, "Snapshot entity count exceeds limits or packet size");
+        }
+        info.entityCount = kept + info.spawnedCount;
+        if (info.entityCount > opts.limits.maxSequenceElements) {
+            return Status::error(ErrorCode::LimitExceeded, "Snapshot entity count exceeds ReadLimits::maxSequenceElements");
+        }
+        uint64_t bytes = 0;
+        if (!AllocationBudget::multiplyChecked(info.entityCount, sizeof(SnapshotEntity<T>), bytes)) {
+            return Status::error(ErrorCode::LimitExceeded, "Snapshot allocation overflow");
+        }
+        st = reader.budget().tryReserve(bytes);
+        if (!st) return st;
+
+        Snapshot<T>& out = history.spare(); // never aliases `base`
+        out.resize(static_cast<size_t>(info.entityCount));
+        const T& fallback = defaultSnapshotValue<T>();
+        uint64_t spawnedLeft = info.spawnedCount;
+        uint64_t keptLeft = kept;
+        size_t basePos = 0;
+        size_t removedPos = 0;
+        uint64_t minId = 0; // previous id + 1
+        for (SnapshotEntity<T>& entity : out) {
+            bool isNew = spawnedLeft != 0;
+            if (spawnedLeft != 0 && keptLeft != 0 && !reader.tryReadBit(isNew)) return eof();
+            if (isNew) {
+                --spawnedLeft;
+                uint64_t gap = 0;
+                if (!readSnapshotGamma(reader, gap)) return eof();
+                if (gap > 0xFFFFFFFFULL || minId + gap > 0xFFFFFFFFULL) {
+                    return Status::error(ErrorCode::InvalidFormat, "Snapshot entity id out of range");
+                }
+                entity.id = static_cast<uint32_t>(minId + gap);
+                entity.state = fallback;
+            } else {
+                --keptLeft;
+                while (removedPos < removed.size() && removed[removedPos] == basePos) {
+                    ++removedPos;
+                    ++basePos;
+                }
+                const SnapshotEntity<T>& from = (*base)[basePos++];
+                if (from.id < minId) {
+                    return Status::error(ErrorCode::InvalidFormat, "Snapshot entity ids are not strictly increasing");
+                }
+                entity.id = from.id;
+                entity.state = from.state;
+            }
+            st = DeltaCodec::applyDeltaBody(entity.state, reader, opts);
+            if (!st) {
+                prependStatusPathIndex(st, entity.id);
+                return st;
+            }
+            minId = static_cast<uint64_t>(entity.id) + 1U;
+        }
+        return Status::ok();
+    }
+
+    template <HasTypeSchema T>
+    static void commit(SnapshotHistory<T>& history, uint32_t tick) noexcept {
+        history.commitSpare(tick);
+    }
+};
+
 } // namespace detail
 
 // Writes one snapshot packet for `tick`. With `baseline` (the snapshot the receiver stored for
-// `baselineTick`) each entity is sent as a delta against it; without one, or when the entity
-// count differs from the baseline's, a full snapshot is written (delta against T{}).
-// On error the writer is restored to its previous length.
+// `baselineTick`) entities are matched by id: removed ids are listed, kept entities are sent
+// as deltas and spawned ones in full. Without a baseline every entity is sent in full (delta
+// against T{}). Both snapshots must have strictly increasing ids, and `baselineTick` must be
+// older than `tick`, otherwise InvalidArgument. On error the writer is restored to its
+// previous length; an entity error carries the entity id as path index.
 template <HasTypeSchema T>
 [[nodiscard]] Status encodeSnapshot(
     uint32_t tick,
-    const std::vector<T>& current,
-    const std::type_identity_t<std::vector<T>>* baseline, // non-deduced: nullptr is accepted
+    const Snapshot<T>& current,
+    const std::type_identity_t<Snapshot<T>>* baseline, // non-deduced: nullptr is accepted
     uint32_t baselineTick,
     BitWriter& writer,
     const DeltaOptions& opts = {}) {
-    if (baseline != nullptr && baselineTick >= tick) {
+    if (baseline != nullptr && !isTickNewer(tick, baselineTick)) {
         return Status::error(ErrorCode::InvalidArgument, "Snapshot baseline tick must be older than the snapshot tick");
     }
-    const bool useBaseline = baseline != nullptr && baseline->size() == current.size();
-    const size_t mark = writer.bitLength();
+    if (!hasAscendingIds(current) || (baseline != nullptr && !hasAscendingIds(*baseline))) {
+        return Status::error(ErrorCode::InvalidArgument, "Snapshot entity ids must be strictly increasing");
+    }
+    static const Snapshot<T> kEmpty;
+    const Snapshot<T>& base = baseline != nullptr ? *baseline : kEmpty;
 
-    writer.writeBit(useBaseline);
-    if (useBaseline) {
+    // Pass 1: count removed (baseline only) and spawned (current only) entities.
+    uint64_t removedCount = 0;
+    uint64_t spawnedCount = 0;
+    {
+        size_t b = 0;
+        for (const SnapshotEntity<T>& e : current) {
+            while (b < base.size() && base[b].id < e.id) {
+                ++removedCount;
+                ++b;
+            }
+            if (b < base.size() && base[b].id == e.id) {
+                ++b;
+            } else {
+                ++spawnedCount;
+            }
+        }
+        removedCount += static_cast<uint64_t>(base.size() - b);
+    }
+
+    const size_t mark = writer.bitLength();
+    writer.writeBit(baseline != nullptr);
+    if (baseline != nullptr) {
         writer.writeBitsFast(baselineTick, 32);
     }
     writer.writeBitsFast(tick, 32);
-    detail::writeSnapshotVarUInt(writer, static_cast<uint64_t>(current.size()));
     DeltaCodec::writeDeltaHeader<T>(writer);
 
+    // Pass 2: removed baseline positions, delta-coded.
+    if (baseline != nullptr) {
+        detail::writeSnapshotGamma(writer, removedCount);
+        size_t c = 0;
+        size_t next = 0;
+        for (size_t b = 0; b < base.size(); ++b) {
+            while (c < current.size() && current[c].id < base[b].id) ++c;
+            if (c < current.size() && current[c].id == base[b].id) continue;
+            detail::writeSnapshotGamma(writer, static_cast<uint64_t>(b - next));
+            next = b + 1;
+        }
+    }
+
+    // Pass 3: entities in id order.
+    detail::writeSnapshotGamma(writer, spawnedCount);
     const T& fallback = detail::defaultSnapshotValue<T>();
-    for (size_t i = 0; i < current.size(); ++i) {
-        const T& base = useBaseline ? (*baseline)[i] : fallback;
-        Status st = DeltaCodec::writeDeltaBody(base, current[i], writer, opts);
+    uint64_t spawnedLeft = spawnedCount;
+    uint64_t keptLeft = static_cast<uint64_t>(current.size()) - spawnedCount;
+    uint64_t minId = 0;
+    size_t b = 0;
+    for (const SnapshotEntity<T>& e : current) {
+        while (b < base.size() && base[b].id < e.id) ++b;
+        const bool isNew = !(b < base.size() && base[b].id == e.id);
+        if (spawnedLeft != 0 && keptLeft != 0) {
+            writer.writeBit(isNew);
+        }
+        Status st = Status::ok();
+        if (isNew) {
+            --spawnedLeft;
+            detail::writeSnapshotGamma(writer, static_cast<uint64_t>(e.id) - minId);
+            st = DeltaCodec::writeDeltaBody(fallback, e.state, writer, opts);
+        } else {
+            --keptLeft;
+            st = DeltaCodec::writeDeltaBody(base[b].state, e.state, writer, opts);
+            ++b;
+        }
         if (!st) {
             writer.truncateBits(mark);
-            prependStatusPathIndex(st, i);
+            prependStatusPathIndex(st, e.id);
             return st;
         }
+        minId = static_cast<uint64_t>(e.id) + 1U;
     }
     return Status::ok();
 }
@@ -273,88 +555,18 @@ template <HasTypeSchema T>
     const SnapshotHistory<T>& history,
     uint32_t clientId,
     uint32_t tick,
-    const std::vector<T>& current,
+    const std::type_identity_t<Snapshot<T>>& current,
     BitWriter& writer,
     const DeltaOptions& opts = {}) {
     const std::optional<uint32_t> baseTick = history.baselineTick(clientId);
-    const std::vector<T>* baseline = baseTick ? history.find(*baseTick) : nullptr;
-    return encodeSnapshot(tick, current, baseline, baseTick.value_or(0U), writer, opts);
+    const Snapshot<T>* baseline = baseTick ? history.find(*baseTick) : nullptr;
+    return encodeSnapshot<T>(tick, current, baseline, baseTick.value_or(0U), writer, opts);
 }
-
-namespace detail {
-
-// Decodes one packet into `next` without touching `history`.
-template <HasTypeSchema T>
-[[nodiscard]] Status decodeSnapshotState(
-    BitReader& reader,
-    const SnapshotHistory<T>& history,
-    const DeltaOptions& opts,
-    SnapshotPacketInfo& info,
-    std::vector<T>& next) {
-    const auto eof = [] {
-        return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF in snapshot packet header");
-    };
-    uint64_t bits = 0;
-    if (!reader.tryReadBit(info.hasBaseline)) return eof();
-    if (info.hasBaseline) {
-        if (!reader.tryReadBits(32, bits)) return eof();
-        info.baselineTick = static_cast<uint32_t>(bits);
-    }
-    if (!reader.tryReadBits(32, bits)) return eof();
-    info.tick = static_cast<uint32_t>(bits);
-    if (!readSnapshotVarUInt(reader, info.entityCount)) return eof();
-
-    Status st = DeltaCodec::readDeltaHeader<T>(reader);
-    if (!st) return st;
-
-    if (const auto latest = history.latestTick(); latest && info.tick <= *latest) {
-        return Status::error(ErrorCode::InvalidArgument, "Stale or duplicate snapshot tick");
-    }
-    if (info.hasBaseline && info.baselineTick >= info.tick) {
-        return Status::error(ErrorCode::InvalidFormat, "Snapshot baseline tick is not older than its tick");
-    }
-    // Every entity body takes at least one bit: reject impossible counts before allocating.
-    if (info.entityCount > opts.limits.maxSequenceElements ||
-        info.entityCount > static_cast<uint64_t>(reader.bitsRemaining())) {
-        return Status::error(ErrorCode::LimitExceeded, "Snapshot entity count exceeds limits or packet size");
-    }
-
-    if (info.hasBaseline) {
-        const std::vector<T>* base = history.find(info.baselineTick);
-        if (base == nullptr) {
-            return Status::error(ErrorCode::DeltaIncompatible, "Snapshot baseline tick is unknown or was evicted");
-        }
-        if (static_cast<uint64_t>(base->size()) != info.entityCount) {
-            return Status::error(ErrorCode::DeltaIncompatible, "Snapshot entity count differs from its baseline");
-        }
-        next = *base;
-    } else {
-        uint64_t bytes = 0;
-        if (!AllocationBudget::multiplyChecked(info.entityCount, sizeof(T), bytes)) {
-            return Status::error(ErrorCode::LimitExceeded, "Snapshot allocation overflow");
-        }
-        st = reader.budget().tryReserve(bytes);
-        if (!st) return st;
-        next.clear();
-        next.resize(static_cast<size_t>(info.entityCount));
-    }
-
-    for (size_t i = 0; i < next.size(); ++i) {
-        st = DeltaCodec::applyDeltaBody(next[i], reader, opts);
-        if (!st) {
-            prependStatusPathIndex(st, i);
-            return st;
-        }
-    }
-    return Status::ok();
-}
-
-} // namespace detail
 
 // Reads one snapshot packet and stores the decoded snapshot in `history` under its tick.
 // Errors (history left unchanged):
-//   DeltaIncompatible  baseline tick not in `history`, entity count differs from the baseline,
-//                      or TypeId/SchemaVersion fingerprint mismatch;
+//   DeltaIncompatible  baseline tick not in `history`, or TypeId/SchemaVersion fingerprint
+//                      mismatch (also when a kept entity's delta does not fit its baseline);
 //   InvalidArgument    tick not newer than history.latestTick() (stale/duplicate packet: drop it);
 //   InvalidFormat / UnexpectedEof / LimitExceeded / AllocationLimitExceeded for malformed,
 //                      truncated or hostile packets.
@@ -367,11 +579,9 @@ template <HasTypeSchema T>
     const DeltaOptions& opts = {},
     SnapshotPacketInfo* outInfo = nullptr) {
     SnapshotPacketInfo info;
-    std::vector<T> next;
-    Status st = detail::decodeSnapshotState(reader, history, opts, info, next);
+    Status st = detail::SnapshotDecoder::decode(reader, history, opts, info);
     if (!st) return st;
-    st = history.push(info.tick, std::move(next));
-    if (!st) return st;
+    detail::SnapshotDecoder::commit(history, info.tick);
     if (outInfo != nullptr) *outInfo = info;
     return Status::ok();
 }
@@ -386,14 +596,12 @@ template <HasTypeSchema T>
     SnapshotPacketInfo* outInfo = nullptr) {
     BitReader reader(packet, opts.limits);
     SnapshotPacketInfo info;
-    std::vector<T> next;
-    Status st = detail::decodeSnapshotState(reader, history, opts, info, next);
+    Status st = detail::SnapshotDecoder::decode(reader, history, opts, info);
     if (!st) return st;
     if (!reader.atPaddedEnd()) {
         return Status::error(ErrorCode::InvalidFormat, "Trailing data after snapshot packet");
     }
-    st = history.push(info.tick, std::move(next));
-    if (!st) return st;
+    detail::SnapshotDecoder::commit(history, info.tick);
     if (outInfo != nullptr) *outInfo = info;
     return Status::ok();
 }

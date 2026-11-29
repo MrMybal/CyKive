@@ -16,7 +16,8 @@ Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`.
 ## 0.2.0 : performances à l'exécution et durcissement
 
 - Le writer binaire encode en une seule passe et produit les mêmes octets qu'avant. Un `BinaryWriter` réutilisé avec `writeDocumentTo` n'alloue plus en régime établi. Sur une sauvegarde de 10 000 entités, l'écriture est environ 8 fois plus rapide et la lecture environ 5 fois. La lecture d'une struct n'alloue que pour ses propres conteneurs.
-- Les deltas sont compactés au bit près, avec un en-tête d'empreinte de 32 bits. Ils ajoutent les paquets groupés (`writeDeltaHeader`/`writeDeltaBody`), la quantification facultative à partir de `.range()` et `DeltaValueCodec<T>`. **Le format des deltas a changé** : les deltas des versions précédentes ne peuvent pas être appliqués. Le format des fichiers `.cykive` ne change pas.
+- Les deltas sont compactés au bit près, avec un en-tête d'empreinte de 32 bits. Ils ajoutent les paquets groupés (`writeDeltaHeader`/`writeDeltaBody`), la quantification facultative à partir de `.range()` et `DeltaValueCodec<T>`. Les entiers sont envoyés par rapport à la base ; les chaînes et buffers d'octets sous forme d'éditions préfixe/suffixe ; les séquences, maps, optionals, variants et pointeurs non polymorphes sous forme de deltas imbriqués élément par élément. Une base différente donne `DeltaIncompatible`. **Le format des deltas a changé** : les deltas des versions précédentes ne peuvent pas être appliqués. Le format des fichiers `.cykive` ne change pas.
+- Le JSON typé passe en flux : l'écriture ne construit plus d'arbre `JsonValue` (environ 16 fois plus rapide, sans allocation par entité) et la lecture décode directement dans la cible (environ 9 fois plus rapide). La sortie et l'acceptation ou le rejet sont identiques octet pour octet au chemin par arbre. Les nœuds de `DynamicDocument` viennent d'un pool (7 allocations par entité au lieu de 34).
 - Le décodage, plus strict, rejette :
   - les octets résiduels dans les blocs imbriqués ;
   - les identifiants de champ et les clés de map en double ;
@@ -27,14 +28,15 @@ Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`.
   - le JSON dynamique dont les types binaires des enfants contredisent leur conteneur.
 - Les types qui partagent un `kTypeName` (versions historiques) ont chacun leur entrée de réflexion. `setField` contrôle les plages de valeurs. Effacer le bit `HasChecksum` ne désactive plus la vérification.
 - Les champs `std::string_view` et `std::span<const uint8_t>` sont lus sans copie depuis les documents non compressés.
-- Cibles de codecs optionnelles `CyKive::Lz4` et `CyKive::Zstd` (`CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD`), et aide `cykive::net::SnapshotHistory` pour un netcode à bases acquittées.
-- Outillage : un fuzzer de propriétés dans CTest, une cible libFuzzer (`CYKIVE_BUILD_LIBFUZZER`), un benchmark de jeu (`CYKIVE_BUILD_BENCHMARKS`), un test de budgets d'allocation et `scripts/ci.py`. Ce script lance la matrice locale : MSVC, ASan, Clang, GCC sous WSL, build Android NDK, fuzzing et vérification de l'installation.
+- Cibles optionnelles `CyKive::Lz4` (identifiant `LZ42`, avec son propre XXH64 du contenu) et `CyKive::Zstd` (`ZST2`, somme de contrôle de trame exigée, décompression en flux) : `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD`.
+- `cykive::net::SnapshotHistory` pour un netcode à bases acquittées : les entités gardent un identifiant stable, donc les apparitions et disparitions ne forcent pas de snapshot complet. Les ticks peuvent boucler (arithmétique des numéros de série) et le décodage en régime établi n'alloue pas.
+- Outillage : un fuzzer de propriétés dans CTest, une cible libFuzzer (`CYKIVE_BUILD_LIBFUZZER`), un benchmark de jeu (`CYKIVE_BUILD_BENCHMARKS`), un test de budgets d'allocation et `scripts/ci.py`. Ce script lance la matrice locale : MSVC, ASan, Clang, un build portable (`CYKIVE_FORCE_PORTABLE_ENDIAN`, qui exécute les chemins octet par octet du big-endian), GCC sous WSL, build Android NDK, fuzzing et vérification de l'installation.
 
 ## Limites
 
 - Cet arbre de sources ne fournit pas de paquets précompilés par plateforme. Les préréglages de compilation et le script Android ne prouvent pas une compatibilité avec toutes les cibles.
-- La compression utilise `ICompressionCodec`. Les adaptateurs LZ4/Zstd optionnels nécessitent les bibliothèques système, qui ne sont pas livrées ; ils n'ont été validés que sous Linux.
-- Les chemins Android et big-endian sont compilés mais n'ont pas été exécutés : aucun appareil ni émulateur n'était disponible.
+- La compression utilise `ICompressionCodec`. Les adaptateurs LZ4/Zstd optionnels nécessitent les bibliothèques, qui ne sont pas livrées. Ils ont été validés sous Linux (GCC) et Windows (MSVC, Clang).
+- Android arm64 a été validé sur un Meta Quest 3 (Android 14, NEON). L'ordre big-endian n'est couvert que par le build portable ; aucun processeur ni émulateur big-endian n'a été exécuté.
 - Le JSON typé écrit les flottants non finis sous forme de `null`. Utilisez la conversion dynamique du format pour préserver les informations de type binaire ; un JSON quelconque n'est pas nécessairement un document CyKive.
 - Les deltas nécessitent un type, un schéma et une base compatibles ; ils ne remplacent pas les migrations de schéma.
 - Les limites de lecture s'appliquent au décodage. La CLI charge son fichier d'entrée en mémoire avant le décodage.

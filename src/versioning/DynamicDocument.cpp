@@ -1,10 +1,15 @@
 #include "cykive/versioning/DynamicDocument.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <iomanip>
+#include <limits>
 #include <map>
+#include <new>
 #include <sstream>
 
 #include "cykive/binary/BinaryReader.h"
@@ -124,6 +129,17 @@ Status rejectDuplicateFieldIds(const std::vector<DynamicField>& fields) {
     if (fields.size() < 2) {
         return Status::ok();
     }
+    if (fields.size() <= 32) {
+        // Typical structs: quadratic scan, no allocation.
+        for (size_t i = 1; i < fields.size(); ++i) {
+            for (size_t j = 0; j < i; ++j) {
+                if (fields[i].id == fields[j].id) {
+                    return Status::error(ErrorCode::InvalidFormat, "Duplicate FieldId in DynamicStruct");
+                }
+            }
+        }
+        return Status::ok();
+    }
     std::vector<FieldId> ids;
     ids.reserve(fields.size());
     for (const auto& f : fields) {
@@ -221,16 +237,136 @@ Status validateDynamicNodeShape(const DynamicNode& node) {
     return Status::error(ErrorCode::InvalidFormat, "Unsupported WireType in DynamicNode");
 }
 
+// Bump allocator backing the DynamicNodes of one readFromBytes call. Each node is created with
+// std::allocate_shared, so node and shared_ptr control block live in one pool slot and creating a
+// node performs no heap allocation (chunks are allocated geometrically). Every slot holds a
+// reference on the pool, released when its control block is freed: the chunks are returned to
+// the heap once the last node of the document is gone, from whichever thread drops it. A node
+// kept alive past its document keeps the whole pool alive.
+class DynamicNodePool {
+public:
+    DynamicNodePool() = default;
+    DynamicNodePool(const DynamicNodePool&) = delete;
+    DynamicNodePool& operator=(const DynamicNodePool&) = delete;
+
+    [[nodiscard]] void* allocate(size_t bytes, size_t align) {
+        uintptr_t p = (reinterpret_cast<uintptr_t>(cur_) + (align - 1)) & ~static_cast<uintptr_t>(align - 1);
+        if (head_ == nullptr || p + bytes > reinterpret_cast<uintptr_t>(end_)) {
+            addChunk(bytes + align);
+            p = (reinterpret_cast<uintptr_t>(cur_) + (align - 1)) & ~static_cast<uintptr_t>(align - 1);
+        }
+        cur_ = reinterpret_cast<unsigned char*>(p + bytes);
+        refs_.fetch_add(1, std::memory_order_relaxed);
+        return reinterpret_cast<void*>(p);
+    }
+
+    void release() noexcept {
+        if (refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            delete this;
+        }
+    }
+
+private:
+    struct alignas(std::max_align_t) Chunk {
+        Chunk* next = nullptr;
+    };
+
+    ~DynamicNodePool() {
+        while (head_ != nullptr) {
+            Chunk* next = head_->next;
+            head_->~Chunk();
+            ::operator delete(static_cast<void*>(head_));
+            head_ = next;
+        }
+    }
+
+    void addChunk(size_t minBytes) {
+        const size_t dataBytes = minBytes > nextChunkBytes_ ? minBytes : nextChunkBytes_;
+        void* raw = ::operator new(sizeof(Chunk) + dataBytes);
+        Chunk* chunk = ::new (raw) Chunk{};
+        chunk->next = head_;
+        head_ = chunk;
+        cur_ = reinterpret_cast<unsigned char*>(chunk) + sizeof(Chunk);
+        end_ = cur_ + dataBytes;
+        if (nextChunkBytes_ < kMaxChunkBytes) nextChunkBytes_ *= 2;
+    }
+
+    static constexpr size_t kMaxChunkBytes = 1024 * 1024;
+    Chunk* head_ = nullptr;
+    unsigned char* cur_ = nullptr;
+    unsigned char* end_ = nullptr;
+    size_t nextChunkBytes_ = 16 * 1024;
+    std::atomic<size_t> refs_{1}; // the reading call's reference + one per live slot
+};
+
+template <typename T>
+class DynamicPoolAllocator {
+public:
+    using value_type = T;
+
+    explicit DynamicPoolAllocator(DynamicNodePool* pool) noexcept : pool_(pool) {}
+    template <typename U>
+    DynamicPoolAllocator(const DynamicPoolAllocator<U>& other) noexcept : pool_(other.pool()) {}
+
+    [[nodiscard]] T* allocate(size_t n) {
+        if (n > (std::numeric_limits<size_t>::max)() / sizeof(T)) {
+            throw std::bad_array_new_length();
+        }
+        return static_cast<T*>(pool_->allocate(n * sizeof(T), alignof(T)));
+    }
+    void deallocate(T*, size_t) noexcept { pool_->release(); }
+
+    [[nodiscard]] DynamicNodePool* pool() const noexcept { return pool_; }
+    template <typename U>
+    [[nodiscard]] bool operator==(const DynamicPoolAllocator<U>& other) const noexcept {
+        return pool_ == other.pool();
+    }
+
+private:
+    DynamicNodePool* pool_;
+};
+
+// Holds the reading call's reference on a pool.
+class DynamicPoolRef {
+public:
+    DynamicPoolRef() : pool_(new DynamicNodePool()) {}
+    ~DynamicPoolRef() { pool_->release(); }
+    DynamicPoolRef(const DynamicPoolRef&) = delete;
+    DynamicPoolRef& operator=(const DynamicPoolRef&) = delete;
+    [[nodiscard]] DynamicNodePool* get() const noexcept { return pool_; }
+
+private:
+    DynamicNodePool* pool_;
+};
+
+// Fast mode: pooled nodes and no FieldPath bookkeeping. Reference mode (make_shared, FieldPath
+// segments) is the original decoder; readFromBytes re-runs it when the fast pass fails, so the
+// reported Status (code, message, path) is unchanged.
+template <bool kFast>
+struct DynamicNodeFactory {
+    DynamicNodePool* pool = nullptr;
+
+    [[nodiscard]] std::shared_ptr<DynamicNode> make() const {
+        if constexpr (kFast) {
+            return std::allocate_shared<DynamicNode>(DynamicPoolAllocator<DynamicNode>(pool));
+        } else {
+            return std::make_shared<DynamicNode>();
+        }
+    }
+};
+
+template <bool kFast>
 Result<std::shared_ptr<DynamicNode>> readDynamicNode(
     BinaryReader& reader,
     WireType wt,
     const SchemaTable& schema,
     TypeId typeIdHint,
-    ValueKind kindHint) {
+    ValueKind kindHint,
+    const DynamicNodeFactory<kFast>& factory) {
     Status budgetSt = reader.budget().tryReserve(sizeof(DynamicNode), reader.fieldPath());
     if (!budgetSt) return budgetSt;
 
-    auto node = std::make_shared<DynamicNode>();
+    auto node = factory.make();
     node->wireType = wt;
     // A schema hint that cannot describe this wire type (corrupt or mismatched embedded schema)
     // is dropped rather than trusted: it only drives presentation (string vs bytes, bool).
@@ -346,9 +482,18 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 const ValueKind childKind = fe != nullptr ? fe->valueKind : ValueKind::Null;
                 std::string fieldName = fe != nullptr ? fe->name : ("#" + std::to_string(fid));
 
-                FieldPathScope scope(sub.fieldPath(), fieldName);
-                auto childRes = readDynamicNode(
-                    sub, static_cast<WireType>(rawWt), schema, childTypeId, childKind);
+                const auto readChild = [&] {
+                    return readDynamicNode<kFast>(
+                        sub, static_cast<WireType>(rawWt), schema, childTypeId, childKind, factory);
+                };
+                auto childRes = [&] {
+                    if constexpr (kFast) {
+                        return readChild();
+                    } else {
+                        FieldPathScope scope(sub.fieldPath(), fieldName);
+                        return readChild();
+                    }
+                }();
                 if (!childRes) return childRes.status();
 
                 sd.fields.push_back(DynamicField{fid, std::move(fieldName), childRes.value()});
@@ -404,8 +549,17 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
             seq.elemWireType = elemWt;
             seq.elements.reserve(static_cast<size_t>(count));
             for (uint64_t i = 0; i < count; ++i) {
-                FieldPathScope scope(sub.fieldPath(), static_cast<size_t>(i));
-                auto elemRes = readDynamicNode(sub, elemWt, schema, kInvalidTypeId, ValueKind::Null);
+                const auto readElem = [&] {
+                    return readDynamicNode<kFast>(sub, elemWt, schema, kInvalidTypeId, ValueKind::Null, factory);
+                };
+                auto elemRes = [&] {
+                    if constexpr (kFast) {
+                        return readElem();
+                    } else {
+                        FieldPathScope scope(sub.fieldPath(), static_cast<size_t>(i));
+                        return readElem();
+                    }
+                }();
                 if (!elemRes) return elemRes.status();
                 seq.elements.push_back(elemRes.value());
             }
@@ -491,9 +645,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
             md.valWireType = static_cast<WireType>(rawValWt);
             md.entries.reserve(static_cast<size_t>(count));
             for (uint64_t i = 0; i < count; ++i) {
-                auto kRes = readDynamicNode(sub, md.keyWireType, schema, kInvalidTypeId, ValueKind::Null);
+                auto kRes = readDynamicNode<kFast>(sub, md.keyWireType, schema, kInvalidTypeId, ValueKind::Null, factory);
                 if (!kRes) return kRes.status();
-                auto vRes = readDynamicNode(sub, md.valWireType, schema, kInvalidTypeId, ValueKind::Null);
+                auto vRes = readDynamicNode<kFast>(sub, md.valWireType, schema, kInvalidTypeId, ValueKind::Null, factory);
                 if (!vRes) return vRes.status();
                 md.entries.push_back(DynamicMapEntry{kRes.value(), vRes.value()});
             }
@@ -526,7 +680,8 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 }
                 od.innerWireType = static_cast<WireType>(rawInner);
                 BinaryReader::DepthScope depthScope(reader);
-                auto innerRes = readDynamicNode(reader, od.innerWireType, schema, kInvalidTypeId, ValueKind::Null);
+                auto innerRes = readDynamicNode<kFast>(
+                    reader, od.innerWireType, schema, kInvalidTypeId, ValueKind::Null, factory);
                 if (!innerRes) return innerRes.status();
                 od.value = innerRes.value();
             }
@@ -560,8 +715,8 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 if (const SchemaTypeEntry* te = schema.findType(vd.concreteTypeId)) {
                     vd.concreteTypeName = te->typeName;
                 }
-                auto innerRes = readDynamicNode(
-                    sub, vd.innerWireType, schema, vd.concreteTypeId, ValueKind::Null);
+                auto innerRes = readDynamicNode<kFast>(
+                    sub, vd.innerWireType, schema, vd.concreteTypeId, ValueKind::Null, factory);
                 if (!innerRes) return innerRes.status();
                 vd.value = innerRes.value();
             }
@@ -917,6 +1072,7 @@ Result<DynamicDocument> DynamicDocument::readFromBytes(
     }
 
     BinaryReader reader(bodySpan, opts);
+    size_t rootOffset = 0;
     if (hasFlag(doc.header.flags, HeaderFlags::EmbeddedSchema)) {
         uint64_t schemaSize = 0;
         st = reader.readVarUIntValue(schemaSize);
@@ -927,12 +1083,30 @@ Result<DynamicDocument> DynamicDocument::readFromBytes(
         auto schemaRes = SchemaTable::decode(schemaSlice, opts.limits);
         if (!schemaRes) return schemaRes.status();
         doc.schema = std::move(schemaRes.value());
+        rootOffset = reader.position();
     }
 
-    auto rootRes = readDynamicNode(
-        reader, WireType::Struct, doc.schema, doc.header.rootTypeId, ValueKind::Struct);
+    {
+        DynamicPoolRef pool;
+        const DynamicNodeFactory<true> fast{pool.get()};
+        auto rootRes = readDynamicNode<true>(
+            reader, WireType::Struct, doc.schema, doc.header.rootTypeId, ValueKind::Struct, fast);
+        if (rootRes && reader.remaining() == 0) {
+            doc.root = std::move(rootRes.value());
+            return doc;
+        }
+    }
+
+    // Rejected document: the reference decoder reports the exact Status (with its field path).
+    BinaryReader reference(bodySpan, opts);
+    std::span<const uint8_t> skipped;
+    st = reference.readSlice(rootOffset, skipped);
+    if (!st) return st;
+    const DynamicNodeFactory<false> plain{};
+    auto rootRes = readDynamicNode<false>(
+        reference, WireType::Struct, doc.schema, doc.header.rootTypeId, ValueKind::Struct, plain);
     if (!rootRes) return rootRes.status();
-    if (reader.remaining() != 0) {
+    if (reference.remaining() != 0) {
         return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes after root Struct");
     }
     doc.root = rootRes.value();

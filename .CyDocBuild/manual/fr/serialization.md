@@ -5,7 +5,7 @@ description: Choisir une représentation, configurer le décodage et préserver 
 section: Manuel
 parent: overview
 order: 20
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Choisir une représentation {#formats}
@@ -51,7 +51,17 @@ auto st = writer.writeDocumentTo(frame, value); // mêmes octets que writeDocume
 
 Un champ `std::string_view`, ou `std::span<const uint8_t>` (écrit sous forme de BulkPodArray U8), est lu sans copie : il pointe dans le buffer passé à `readDocument`. Gardez ce buffer vivant et inchangé tant que l'objet est utilisé. Un document compressé est décodé dans un buffer temporaire ; ces champs renvoient donc `InvalidArgument` dans ce cas. Ces types de vue sont réservés aux documents binaires ; utilisez `std::string` ou `std::vector` pour le JSON, la réflexion et les deltas.
 
+`CYKIVE_FORCE_PORTABLE_ENDIAN=ON` est une option CMake réservée aux tests : elle désactive les copies memcpy propres aux machines little-endian, afin que le code octet par octet utilisé sur les processeurs big-endian s'exécute et soit testé sur une machine ordinaire (`scripts/ci.py` la lance comme étape `portable-endian`).
+
 Chaque `BinaryWriter` et `BinaryReader` est indépendant, et l'enregistrement des types est sûr entre threads. Pour sauvegarder sans bloquer une frame, copiez l'état sur le thread de jeu, puis encodez-le et écrivez-le sur un thread de travail qui garde son propre writer. Pour un grand monde, écrivez un document par région ou par chunk plutôt qu'un seul fichier : chaque chunk peut alors être sauvegardé, chargé en streaming ou rechargé séparément.
+
+## JSON et documents dynamiques à l'exécution {#json-runtime}
+
+`JsonWriter::writeToString<T>` écrit les valeurs typées directement dans le texte de sortie, sans construire d'arbre `JsonValue`. Le texte est identique, octet pour octet, à celui de `JsonWriter::formatJson` appliqué à `writeStruct(value)`, quelle que soit la combinaison de `JsonWriteOptions`. Pour sauvegarder de façon répétée sans allocation, conservez une seule `std::string` et utilisez la surcharge `Status writeToString(value, out, options)`. Une fois la chaîne agrandie, l'écriture n'alloue plus rien.
+
+`JsonReader::readFromString<T>` valide tout le texte sans allocation, puis le décode directement dans la cible. Les nombres, les booléens et les clés d'objet ne demandent aucune allocation ; les chaînes sont copiées dans la `std::string` de la cible. La validation applique les règles et les limites de `JsonReader::parseJson` : les mêmes documents sont donc acceptés ou rejetés, avec les mêmes codes d'erreur. Un document dont un objet contient des clés en double, où la dernière valeur l'emporte, passe par un arbre `JsonValue`, de même qu'un document rejeté, pour signaler l'erreur. Un texte qui n'est pas du JSON valide laisse la cible inchangée. Une migration JSON, ou un codec polymorphe enregistré avec `setPolymorphicJsonCodec`, reçoit un arbre de l'objet qu'il lit. Les autres allocations sont celles de la cible : chaînes plus longues que le tampon des petites chaînes, vecteurs, maps et pointeurs possédants.
+
+`DynamicDocument::readFromBytes` alloue ses nœuds, ainsi que leurs blocs de contrôle `shared_ptr`, dans des blocs appartenant au document. Les vecteurs de champs, les contenus d'octets et les noms plus longs que le tampon des petites chaînes restent des allocations distinctes. Un nœud conservé après la destruction de son document reste valide, mais il garde aussi la mémoire de tous les nœuds du document jusqu'à sa libération.
 
 ## JSONC et compression {#extensions}
 
@@ -61,7 +71,7 @@ Fournissez un `ICompressionCodec` dans les options d'écriture et de lecture pou
 
 ## Codecs LZ4 et Zstd facultatifs {#codecs}
 
-Configurez CyKive avec `-DCYKIVE_WITH_LZ4=ON` ou `-DCYKIVE_WITH_ZSTD=ON` ; les deux options valent `OFF` par défaut. CMake cherche d'abord le paquet propre à la bibliothèque (`find_package(lz4 CONFIG)` ou `find_package(zstd CONFIG)`), puis son en-tête et sa bibliothèque. Définissez `LZ4_ROOT`, `ZSTD_ROOT` ou `CMAKE_PREFIX_PATH` lorsqu'elles sont installées ailleurs. Liez `CyKive::Lz4` ou `CyKive::Zstd` : ces cibles ajoutent la bibliothèque et définissent `CYKIVE_HAS_LZ4=1` ou `CYKIVE_HAS_ZSTD=1`. Les autres cibles CyKive n'en dépendent jamais, et le paquet installé ne recherche de nouveau ces bibliothèques que si elles ont été activées.
+Configurez CyKive avec `-DCYKIVE_WITH_LZ4=ON` ou `-DCYKIVE_WITH_ZSTD=ON` ; les deux options valent `OFF` par défaut. CMake cherche d'abord le paquet propre à la bibliothèque (`find_package(lz4 CONFIG)` ou `find_package(zstd CONFIG)`), puis son en-tête et sa bibliothèque. Définissez `LZ4_ROOT`, `ZSTD_ROOT` ou `CMAKE_PREFIX_PATH` lorsqu'elles sont installées ailleurs. `ZSTD_ROOT` peut aussi désigner l'archive Windows officielle décompressée, dont les bibliothèques se trouvent dans `dll/` et `static/` ; avec la DLL, copiez `libzstd.dll` à côté de votre exécutable. Liez `CyKive::Lz4` ou `CyKive::Zstd` : ces cibles ajoutent la bibliothèque et définissent `CYKIVE_HAS_LZ4=1` ou `CYKIVE_HAS_ZSTD=1`. Les autres cibles CyKive n'en dépendent jamais, et le paquet installé ne recherche de nouveau ces bibliothèques que si elles ont été activées.
 
 ```cpp
 #include "cykive/compression/ZstdCodec.h"
@@ -78,7 +88,9 @@ auto restored = cykive::BinaryReader::readDocument<SaveGame>(bytes.value(), read
 
 | Codec | En-tête | Identifiant | Argument de niveau |
 | --- | --- | --- | --- |
-| `Lz4CompressionCodec` | `cykive/compression/Lz4Codec.h` | `"LZ41"` (`0x4C5A3431`) | `0` par défaut, `1` à `12` pour LZ4 HC, une valeur négative sélectionne le mode rapide avec cette accélération |
-| `ZstdCompressionCodec` | `cykive/compression/ZstdCodec.h` | `"ZST1"` (`0x5A535431`) | Niveau Zstd, `3` par défaut |
+| `Lz4CompressionCodec` | `cykive/compression/Lz4Codec.h` | `"LZ42"` (`0x4C5A3432`) | `0` par défaut, `1` à `12` pour LZ4 HC, une valeur négative sélectionne le mode rapide avec cette accélération |
+| `ZstdCompressionCodec` | `cykive/compression/ZstdCodec.h` | `"ZST2"` (`0x5A535432`) | Niveau Zstd, `3` par défaut |
 
-LZ4 écrit un bloc brut sans trame LZ4, et l'entrée est limitée à environ 2 Gio. Zstd écrit une seule trame qui enregistre la taille de son contenu. Avant toute allocation, la décompression compare la taille déclarée à `ReadLimits::maxTotalAllocationBytes`. LZ4 rejette aussi une taille supérieure à 255 fois son entrée, impossible pour un bloc valide. Zstd exige que la taille du contenu de la trame corresponde à la taille déclarée et rejette les octets qui suivent la trame. Dans les deux cas, une taille décodée différente de la déclaration, ou une erreur de la bibliothèque, renvoie `CompressionError`.
+Les deux codecs vérifient eux-mêmes l'intégrité du contenu, même lorsque `ReadLimits::verifyChecksum` vaut `false`. La charge utile LZ4 commence par le XXH64 des octets non compressés (8 octets, petit-boutiste), suivi d'un bloc brut sans trame LZ4 ; l'entrée est limitée à environ 2 Gio. Un bloc LZ4 corrompu peut encore se décoder à la bonne taille : le codec recalcule donc l'empreinte après la décompression. Zstd écrit une seule trame qui enregistre la taille de son contenu et une somme de contrôle de ce contenu, et la lecture rejette une trame dépourvue de cette somme de contrôle.
+
+Avant toute allocation, la décompression compare la taille déclarée à `ReadLimits::maxTotalAllocationBytes`. LZ4 rejette aussi une taille supérieure à 255 fois celle de son bloc, impossible pour un bloc valide. Zstd exige que la taille du contenu de la trame corresponde à la taille déclarée et rejette les octets qui suivent la trame. Il décode ensuite en flux dans une sortie qui croît géométriquement jusqu'à la taille déclarée : une trame qui échoue tôt ne coûte que les octets déjà produits. Dans les deux cas, une erreur de la bibliothèque, une empreinte ou une somme de contrôle incorrecte, ou une taille décodée différente de la déclaration renvoie `CompressionError`.

@@ -8,6 +8,15 @@
 namespace cykive {
 
 inline constexpr bool kIsLittleEndian = (std::endian::native == std::endian::little);
+
+// Raw memcpy fast paths for little-endian hosts. Building with CYKIVE_FORCE_PORTABLE_ENDIAN=1
+// (CMake option of the same name) disables them so that the byte-by-byte code used on big-endian
+// CPUs is executed and tested on ordinary little-endian machines.
+#if defined(CYKIVE_FORCE_PORTABLE_ENDIAN) && CYKIVE_FORCE_PORTABLE_ENDIAN
+inline constexpr bool kNativeLittleEndianFastPath = false;
+#else
+inline constexpr bool kNativeLittleEndianFastPath = kIsLittleEndian;
+#endif
 inline constexpr uint32_t kCanonicalNaN32Bits = 0x7FC00000U;
 inline constexpr uint64_t kCanonicalNaN64Bits = 0x7FF8000000000000ULL;
 

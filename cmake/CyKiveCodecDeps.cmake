@@ -9,6 +9,12 @@
 
 include_guard(GLOBAL)
 
+# Honor the LZ4_ROOT / ZSTD_ROOT hints in find_package() without a CMP0144 developer warning
+# (macros below record the policy settings in effect where they are defined).
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)
+endif()
+
 function(_cykive_pick_first_target OUT_VAR)
     foreach(candidate IN LISTS ARGN)
         if(TARGET ${candidate})
@@ -63,7 +69,9 @@ macro(cykive_find_zstd)
             set_target_properties(CyKiveDeps::Zstd PROPERTIES INTERFACE_LINK_LIBRARIES "${_cykive_zstd_target}")
         else()
             find_path(CYKIVE_ZSTD_INCLUDE_DIR NAMES zstd.h HINTS ${ZSTD_ROOT} PATH_SUFFIXES include)
-            find_library(CYKIVE_ZSTD_LIBRARY NAMES zstd libzstd zstd_static libzstd_static HINTS ${ZSTD_ROOT} PATH_SUFFIXES lib)
+            # lib/ for usual installs; dll/ (import library) and static/ for the official win64 zip.
+            find_library(CYKIVE_ZSTD_LIBRARY NAMES zstd libzstd zstd_static libzstd_static
+                HINTS ${ZSTD_ROOT} PATH_SUFFIXES lib dll static)
             if(CYKIVE_ZSTD_INCLUDE_DIR AND CYKIVE_ZSTD_LIBRARY)
                 add_library(CyKiveDeps::Zstd UNKNOWN IMPORTED)
                 set_target_properties(CyKiveDeps::Zstd PROPERTIES

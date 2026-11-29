@@ -1,49 +1,77 @@
 #include "cykive/json/JsonWriter.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace cykive {
 
-std::string encodeBase64(const uint8_t* data, size_t size) {
+namespace detail {
+
+void appendBase64(std::string& out, const uint8_t* data, size_t size) {
     static constexpr char kAlphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((size + 2) / 3) * 4);
+    const size_t start = out.size();
+    out.resize(start + ((size + 2) / 3) * 4);
+    char* dst = out.data() + start;
     size_t i = 0;
     while (i + 3 <= size) {
         const uint32_t v = (static_cast<uint32_t>(data[i]) << 16U) |
                            (static_cast<uint32_t>(data[i + 1]) << 8U) |
                            static_cast<uint32_t>(data[i + 2]);
-        out.push_back(kAlphabet[(v >> 18U) & 0x3FU]);
-        out.push_back(kAlphabet[(v >> 12U) & 0x3FU]);
-        out.push_back(kAlphabet[(v >> 6U) & 0x3FU]);
-        out.push_back(kAlphabet[v & 0x3FU]);
+        *dst++ = kAlphabet[(v >> 18U) & 0x3FU];
+        *dst++ = kAlphabet[(v >> 12U) & 0x3FU];
+        *dst++ = kAlphabet[(v >> 6U) & 0x3FU];
+        *dst++ = kAlphabet[v & 0x3FU];
         i += 3;
     }
     const size_t rem = size - i;
     if (rem == 1) {
         const uint32_t v = static_cast<uint32_t>(data[i]) << 16U;
-        out.push_back(kAlphabet[(v >> 18U) & 0x3FU]);
-        out.push_back(kAlphabet[(v >> 12U) & 0x3FU]);
-        out.push_back('=');
-        out.push_back('=');
+        *dst++ = kAlphabet[(v >> 18U) & 0x3FU];
+        *dst++ = kAlphabet[(v >> 12U) & 0x3FU];
+        *dst++ = '=';
+        *dst++ = '=';
     } else if (rem == 2) {
         const uint32_t v = (static_cast<uint32_t>(data[i]) << 16U) |
                            (static_cast<uint32_t>(data[i + 1]) << 8U);
-        out.push_back(kAlphabet[(v >> 18U) & 0x3FU]);
-        out.push_back(kAlphabet[(v >> 12U) & 0x3FU]);
-        out.push_back(kAlphabet[(v >> 6U) & 0x3FU]);
-        out.push_back('=');
+        *dst++ = kAlphabet[(v >> 18U) & 0x3FU];
+        *dst++ = kAlphabet[(v >> 12U) & 0x3FU];
+        *dst++ = kAlphabet[(v >> 6U) & 0x3FU];
+        *dst++ = '=';
     }
+}
+
+} // namespace detail
+
+std::string encodeBase64(const uint8_t* data, size_t size) {
+    std::string out;
+    detail::appendBase64(out, data, size);
     return out;
 }
 
 Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded) {
+    std::vector<uint8_t> out;
+    switch (detail::decodeBase64Into(encoded, out)) {
+        case detail::Base64DecodeResult::Ok:
+            return out;
+        case detail::Base64DecodeResult::BadLength:
+            return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 length");
+        case detail::Base64DecodeResult::BadCharacter:
+            return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 character");
+        case detail::Base64DecodeResult::BadPadding:
+            break;
+    }
+    return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 padding");
+}
+
+detail::Base64DecodeResult detail::decodeBase64Into(std::string_view encoded, std::vector<uint8_t>& out) {
     static constexpr auto buildTable = []() {
         std::array<int8_t, 256> t{};
         t.fill(-1);
@@ -56,14 +84,14 @@ Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded) {
     };
     static constexpr std::array<int8_t, 256> kTable = buildTable();
 
+    out.clear();
     if (encoded.empty()) {
-        return std::vector<uint8_t>{};
+        return Base64DecodeResult::Ok;
     }
     if (encoded.size() % 4 != 0) {
-        return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 length");
+        return Base64DecodeResult::BadLength;
     }
 
-    std::vector<uint8_t> out;
     out.reserve((encoded.size() / 4) * 3);
     for (size_t i = 0; i < encoded.size(); i += 4) {
         const uint8_t c0 = static_cast<uint8_t>(encoded[i]);
@@ -73,14 +101,14 @@ Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded) {
         const int8_t v0 = kTable[c0];
         const int8_t v1 = kTable[c1];
         if (v0 < 0 || v1 < 0) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 character");
+            return Base64DecodeResult::BadCharacter;
         }
         const bool pad2 = (c2 == '=');
         const bool pad3 = (c3 == '=');
         const int8_t v2 = pad2 ? 0 : kTable[c2];
         const int8_t v3 = pad3 ? 0 : kTable[c3];
         if (v2 < 0 || v3 < 0 || (pad2 && !pad3)) {
-            return Status::error(ErrorCode::InvalidFormat, "Invalid Base64 padding");
+            return Base64DecodeResult::BadPadding;
         }
         const uint32_t triple = (static_cast<uint32_t>(v0) << 18U) |
                                 (static_cast<uint32_t>(v1) << 12U) |
@@ -90,7 +118,7 @@ Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded) {
         if (!pad2) out.push_back(static_cast<uint8_t>((triple >> 8U) & 0xFFU));
         if (!pad3) out.push_back(static_cast<uint8_t>(triple & 0xFFU));
     }
-    return out;
+    return Base64DecodeResult::Ok;
 }
 
 size_t utf8SequenceLengthAt(std::string_view sv, size_t i) noexcept {
@@ -139,14 +167,27 @@ size_t utf8SequenceLengthAt(std::string_view sv, size_t i) noexcept {
     return len;
 }
 
-namespace {
+namespace detail {
 
 // Escapes a string for JSON output. Ill-formed UTF-8 can never be emitted as JSON text; typed
 // writers reject it beforehand (JsonWriter::writeValue), and this low-level formatter replaces
 // each ill-formed byte with U+FFFD so formatJson always produces valid UTF-8 JSON.
-void appendEscapedString(std::string& out, std::string_view sv) {
+void appendJsonEscapedString(std::string& out, std::string_view sv) {
     out.push_back('"');
-    for (size_t i = 0; i < sv.size();) {
+    const size_t n = sv.size();
+    for (size_t i = 0; i < n;) {
+        // Bulk-append the run of printable ASCII bytes that need no escaping.
+        size_t run = i;
+        while (run < n) {
+            const unsigned char r = static_cast<unsigned char>(sv[run]);
+            if (r < 0x20U || r >= 0x80U || r == '"' || r == '\\') break;
+            ++run;
+        }
+        if (run != i) {
+            out.append(sv.data() + i, run - i);
+            i = run;
+            if (i >= n) break;
+        }
         const unsigned char c = static_cast<unsigned char>(sv[i]);
         if (c >= 0x80U) {
             const size_t len = utf8SequenceLengthAt(sv, i);
@@ -168,21 +209,19 @@ void appendEscapedString(std::string& out, std::string_view sv) {
             case '\n': out.append("\\n"); break;
             case '\r': out.append("\\r"); break;
             case '\t': out.append("\\t"); break;
-            default:
-                if (c < 0x20) {
-                    char buf[7];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
-                    out.append(buf);
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
+            default: {
+                // Remaining control characters (< 0x20): \u00xx with lowercase hex digits.
+                static constexpr char kHex[] = "0123456789abcdef";
+                const char buf[6] = {'\\', 'u', '0', '0', kHex[(c >> 4U) & 0xFU], kHex[c & 0xFU]};
+                out.append(buf, sizeof(buf));
                 break;
+            }
         }
     }
     out.push_back('"');
 }
 
-void appendNumberDouble(std::string& out, double v) {
+void appendJsonDouble(std::string& out, double v) {
     if (!std::isfinite(v)) {
         out.append("null");
         return;
@@ -203,6 +242,10 @@ void appendNumberDouble(std::string& out, double v) {
     }
 }
 
+} // namespace detail
+
+namespace {
+
 void appendIndent(std::string& out, int depth, const JsonWriteOptions& opts) {
     if (!opts.pretty) return;
     out.append(static_cast<size_t>(depth * opts.indentSpaces), ' ');
@@ -222,9 +265,9 @@ void formatValueImpl(const JsonValue& val, int depth, const JsonWriteOptions& op
         auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), *u);
         if (ec == std::errc{}) out.append(buf, static_cast<size_t>(ptr - buf));
     } else if (const auto* d = std::get_if<double>(&val.data)) {
-        appendNumberDouble(out, *d);
+        detail::appendJsonDouble(out, *d);
     } else if (const auto* s = std::get_if<std::string>(&val.data)) {
-        appendEscapedString(out, *s);
+        detail::appendJsonEscapedString(out, *s);
     } else if (const auto* arr = std::get_if<JsonArray>(&val.data)) {
         if (arr->empty()) {
             out.append("[]");
@@ -251,7 +294,7 @@ void formatValueImpl(const JsonValue& val, int depth, const JsonWriteOptions& op
         const size_t total = obj->size();
         for (const auto& [k, v] : *obj) {
             appendIndent(out, depth + 1, opts);
-            appendEscapedString(out, k);
+            detail::appendJsonEscapedString(out, k);
             out.append(opts.pretty ? ": " : ":");
             formatValueImpl(v, depth + 1, opts, out);
             if (idx + 1 < total) out.push_back(',');
@@ -264,6 +307,91 @@ void formatValueImpl(const JsonValue& val, int depth, const JsonWriteOptions& op
 }
 
 } // namespace
+
+void detail::appendJsonValue(std::string& out, const JsonValue& value, int depth, const JsonWriteOptions& options) {
+    formatValueImpl(value, depth, options, out);
+}
+
+bool JsonWriter::streamStructFields(const void* obj, const detail::JsonWriteFieldTable& table, int depth) {
+    std::string& out = *sOut_;
+    const bool meta = options_.includeTypeMetadata;
+    out.push_back('{');
+    size_t count = 0;
+    for (const int32_t idx : (meta ? table.orderWithMeta : table.orderNoMeta)) {
+        sBeginItem(count, depth);
+        if (idx == detail::JsonWriteFieldTable::kTypeKey) {
+            sKey("\"__type\"");
+            out.append(table.escapedTypeName);
+        } else if (idx == detail::JsonWriteFieldTable::kVersionKey) {
+            sKey("\"__version\"");
+            out.append(table.versionText);
+        } else {
+            const auto& field = table.fields[static_cast<size_t>(idx)];
+            sKey(field.escapedKey);
+            if (!field.write(*this, field.holder, obj, depth + 1)) return false;
+        }
+    }
+    sEndContainer(count, depth, '}');
+    return true;
+}
+
+detail::JsonWriteFieldTable::JsonWriteFieldTable(void (*describe)(JsonWriteFieldTable&)) {
+    describe(*this);
+}
+
+detail::JsonWriteFieldTable::~JsonWriteFieldTable() {
+    for (JsonMemberHolderBase* h : holders) {
+        delete h;
+    }
+}
+
+void detail::JsonWriteFieldTable::addField(
+    std::string_view name,
+    bool transient,
+    WriteFn write,
+    JsonMemberHolderBase* holder) {
+    holders.push_back(holder);
+    Field f;
+    f.name.assign(name.data(), name.size());
+    f.escapedKey = escapedJsonString(name);
+    f.transient = transient;
+    f.write = write;
+    f.holder = holder;
+    fields.push_back(std::move(f));
+}
+
+void detail::JsonWriteFieldTable::finalize(std::string_view typeName, uint64_t version) {
+    escapedTypeName = escapedJsonString(typeName);
+    versionText = std::to_string(version);
+
+    std::vector<std::pair<std::string_view, int32_t>> keys;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (!fields[i].transient) {
+            keys.emplace_back(fields[i].name, static_cast<int32_t>(i));
+        }
+    }
+    // std::string ordering (char_traits<char>::compare), as used by JsonObject.
+    const auto byKey = [](const std::pair<std::string_view, int32_t>& a, const std::pair<std::string_view, int32_t>& b) {
+        return a.first.compare(b.first) < 0;
+    };
+    std::stable_sort(keys.begin(), keys.end(), byKey);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        orderNoMeta.push_back(keys[i].second);
+        if (i > 0 && keys[i - 1].first == keys[i].first) {
+            streamableNoMeta = false;
+            streamableWithMeta = false;
+        }
+        if (keys[i].first == "__type" || keys[i].first == "__version") {
+            streamableWithMeta = false;
+        }
+    }
+    keys.emplace_back("__type", kTypeKey);
+    keys.emplace_back("__version", kVersionKey);
+    std::stable_sort(keys.begin(), keys.end(), byKey);
+    for (const auto& k : keys) {
+        orderWithMeta.push_back(k.second);
+    }
+}
 
 bool isValidUtf8(std::string_view text) noexcept {
     const size_t n = text.size();

@@ -152,6 +152,10 @@ struct DynamicDocument {
     SchemaTable schema{};
     std::shared_ptr<DynamicNode> root;
 
+    // Nodes (and their shared_ptr control blocks) are allocated from blocks owned by the decoded
+    // tree, not one heap allocation each. Nodes stay ordinary std::shared_ptr<DynamicNode>: they
+    // can be copied, replaced by user-created nodes or kept after the document is destroyed (a
+    // kept node keeps those blocks alive until it is released).
     [[nodiscard]] static Result<DynamicDocument> readFromBytes(
         std::span<const uint8_t> fileBytes,
         const ReadOptions& opts = {});

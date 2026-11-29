@@ -2,13 +2,18 @@
 #include "TestHarness.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -932,8 +937,247 @@ void testUnknownFieldsBagScaling(test::TestContext& ctx) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------
+// DynamicDocument: pooled nodes (lifetime, mixing with user nodes), allocation budget, mutated
+// documents.
+// ---------------------------------------------------------------------------------------------
+static std::atomic<uint64_t> g_versioningTestAllocs{0};
+// MSVC debug iterators allocate a "container proxy" for every std container, so exact budgets
+// are only meaningful when iterator debugging is off (Release / RelWithDebInfo builds).
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+static constexpr bool kVersioningExactBudgets = false;
+#else
+static constexpr bool kVersioningExactBudgets = true;
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+// Every non-aligned form is replaced so that new/delete always pair up (sanitizers check it).
+void* operator new(size_t n) {
+    g_versioningTestAllocs.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(n != 0 ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](size_t n) { return ::operator new(n); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept {
+    g_versioningTestAllocs.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(n != 0 ? n : 1);
+}
+void* operator new[](size_t n, const std::nothrow_t& tag) noexcept { return ::operator new(n, tag); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+
+namespace {
+
+struct DynEntity {
+    uint32_t id = 0;
+    std::string name;
+    Float3 pos{};
+    int32_t health = 0;
+    std::vector<uint32_t> inventory;
+    std::optional<int32_t> target;
+    std::map<std::string, int32_t> stats;
+};
+
+struct DynWorld {
+    std::string level;
+    std::vector<DynEntity> entities;
+};
+
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<DynEntity> {
+    static constexpr std::string_view kTypeName = "test.DynEntity";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("id", &DynEntity::id);
+        s.template field<2>("name", &DynEntity::name);
+        s.template field<3>("pos", &DynEntity::pos);
+        s.template field<4>("health", &DynEntity::health);
+        s.template field<5>("inventory", &DynEntity::inventory);
+        s.template field<6>("target", &DynEntity::target);
+        s.template field<7>("stats", &DynEntity::stats);
+    }
+};
+template <>
+struct TypeSchema<DynWorld> {
+    static constexpr std::string_view kTypeName = "test.DynWorld";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("level", &DynWorld::level);
+        s.template field<2>("entities", &DynWorld::entities);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+DynWorld makeDynWorld(size_t n, bool withExtras) {
+    DynWorld w;
+    w.level = "Dungeon_Level_With_Long_Name";
+    w.entities.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        auto& e = w.entities[i];
+        e.id = static_cast<uint32_t>(i);
+        e.name = "Orc_" + std::to_string(i);
+        e.pos = Float3{static_cast<float>(i), 2.0f, -1.0f};
+        e.health = static_cast<int32_t>(i % 50) - 10;
+        e.inventory = {7, static_cast<uint32_t>(i)};
+        if (withExtras && i % 2 == 0) e.target = static_cast<int32_t>(i + 1);
+        if (withExtras && i % 3 == 0) e.stats["str"] = static_cast<int32_t>(i);
+    }
+    return w;
+}
+
+void testDynamicDocumentPooledNodes(test::TestContext& ctx) {
+    WriteOptions emb;
+    emb.embedSchema = true;
+    auto bytes = BinaryWriter::writeDocument(makeDynWorld(50, true), emb);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    if (!bytes.isOk()) return;
+
+    std::shared_ptr<DynamicNode> survivor;
+    std::string summary;
+    {
+        auto doc = DynamicDocument::readFromBytes(bytes.value());
+        CYKIVE_CHECK(ctx, doc.isOk());
+        if (!doc.isOk()) return;
+        summary = doc.value().dumpSummary();
+        // Re-encoding a pooled tree reproduces the file byte for byte.
+        auto again = doc.value().writeToBytes(emb);
+        CYKIVE_CHECK(ctx, again.isOk() && again.value() == bytes.value());
+
+        const auto& root = std::get<DynamicStructData>(doc.value().root->payload);
+        const DynamicField* entities = root.findField("entities");
+        CYKIVE_CHECK(ctx, entities != nullptr && entities->value->wireType == WireType::Sequence);
+        if (entities == nullptr) return;
+        const auto& seq = std::get<DynamicSequenceData>(entities->value->payload);
+        CYKIVE_CHECK(ctx, seq.elements.size() == 50);
+        survivor = seq.elements[7];
+
+        // Mixing pooled nodes with user-created nodes, then copying the document.
+        DynamicDocument copy = doc.value();
+        auto& copyRoot = std::get<DynamicStructData>(copy.root->payload);
+        for (auto& f : copyRoot.fields) {
+            if (f.name == "level") {
+                auto userNode = std::make_shared<DynamicNode>();
+                userNode->wireType = WireType::Bytes;
+                userNode->valueKindHint = ValueKind::String;
+                const std::string lvl = "Replaced";
+                userNode->payload = std::vector<uint8_t>(lvl.begin(), lvl.end());
+                f.value = userNode;
+            }
+        }
+        auto mixed = copy.writeToBytes(emb);
+        CYKIVE_CHECK(ctx, mixed.isOk());
+        if (mixed.isOk()) {
+            auto typed = BinaryReader::readDocument<DynWorld>(mixed.value());
+            CYKIVE_CHECK(ctx, typed.isOk() && typed.value().level == "Replaced" && typed.value().entities.size() == 50);
+        }
+    }
+    // The document is gone; a node taken from it keeps its pool alive.
+    CYKIVE_CHECK(ctx, survivor != nullptr && survivor->wireType == WireType::Struct);
+    if (survivor != nullptr) {
+        const auto& sd = std::get<DynamicStructData>(survivor->payload);
+        // Sequence elements carry no schema type hint, so fields are named "#<id>".
+        const DynamicField* name = sd.findFieldById(2);
+        CYKIVE_CHECK(ctx, name != nullptr && name->value->asUtf8String() == "Orc_7" && name->name == "#2");
+        CYKIVE_CHECK(ctx, sd.findFieldById(5) != nullptr && sd.fields.size() == 7);
+    }
+    survivor.reset();
+
+    // Reading twice gives identical trees.
+    auto d1 = DynamicDocument::readFromBytes(bytes.value());
+    auto d2 = DynamicDocument::readFromBytes(bytes.value());
+    CYKIVE_CHECK(ctx, d1.isOk() && d2.isOk() && DynamicDocument::diff(d1.value(), d2.value()).empty());
+    CYKIVE_CHECK(ctx, d1.isOk() && d1.value().dumpSummary() == summary);
+}
+
+void testDynamicDocumentAllocationBudget(test::TestContext& ctx) {
+    WriteOptions emb;
+    emb.embedSchema = true;
+    constexpr size_t kEntities = 1000;
+    auto bytes = BinaryWriter::writeDocument(makeDynWorld(kEntities, false), emb);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    if (!bytes.isOk()) return;
+    {
+        auto warm = DynamicDocument::readFromBytes(bytes.value());
+        CYKIVE_CHECK(ctx, warm.isOk());
+    }
+    const uint64_t before = g_versioningTestAllocs.load();
+    auto doc = DynamicDocument::readFromBytes(bytes.value());
+    const uint64_t allocs = g_versioningTestAllocs.load() - before;
+    CYKIVE_CHECK(ctx, doc.isOk());
+    // Per entity: fields vectors of the entity and of pos, name bytes, inventory bytes, the empty
+    // map; nodes and control blocks come from the pool.
+    CYKIVE_CHECK(ctx, !kVersioningExactBudgets || allocs <= kEntities * 6 + 64);
+    std::cout << "[dynamic allocations] " << allocs << " for " << kEntities << " entities\n";
+}
+
+void testDynamicDocumentMutatedInputs(test::TestContext& ctx) {
+    WriteOptions wo;
+    wo.embedSchema = true;
+    wo.computeChecksum = false;
+    auto bytes = BinaryWriter::writeDocument(makeDynWorld(6, true), wo);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    if (!bytes.isOk()) return;
+    uint64_t rng = 0x1234567ULL;
+    const auto next = [&rng] {
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<size_t>(rng >> 33U);
+    };
+    size_t accepted = 0;
+    bool consistent = true;
+    for (int it = 0; it < 4000; ++it) {
+        std::vector<uint8_t> m = bytes.value();
+        const size_t edits = 1 + next() % 3;
+        for (size_t e = 0; e < edits; ++e) {
+            const size_t pos = kFileHeaderSize + next() % (m.size() - kFileHeaderSize);
+            m[pos] = static_cast<uint8_t>(next());
+        }
+        auto a = DynamicDocument::readFromBytes(m);
+        auto b = DynamicDocument::readFromBytes(m);
+        if (a.isOk() != b.isOk() || (!a.isOk() && a.status().toString() != b.status().toString())) {
+            if (consistent) {
+                std::cerr << "[dynamic mutated] nondeterministic: " << a.status().toString() << " / "
+                          << b.status().toString() << "\n";
+            }
+            consistent = false;
+            continue;
+        }
+        if (!a.isOk()) continue;
+        ++accepted;
+        auto re = a.value().writeToBytes(wo);
+        if (re.isOk()) {
+            auto back = DynamicDocument::readFromBytes(re.value());
+            // Deterministic writes sort fields by id, so compare by id (diff), not by dump order.
+            const bool same = back.isOk() && DynamicDocument::diff(a.value(), back.value()).empty();
+            if (!same && consistent) {
+                std::cerr << "[dynamic mutated] re-read mismatch: "
+                          << (back.isOk() ? std::string("ok") : back.status().toString()) << "\n"
+                          << a.value().dumpSummary() << "\n----\n"
+                          << (back.isOk() ? back.value().dumpSummary() : std::string()) << "\n";
+            }
+            consistent = consistent && same;
+        }
+    }
+    CYKIVE_CHECK(ctx, consistent);
+    CYKIVE_CHECK(ctx, accepted > 100);
+}
+
+} // namespace
+
 int main() {
     cykive::test::TestContext ctx;
+    testDynamicDocumentPooledNodes(ctx);
+    testDynamicDocumentAllocationBudget(ctx);
+    testDynamicDocumentMutatedInputs(ctx);
     testFrozenBinaryFixtures(ctx);
     testMigrationGraphValidation(ctx);
     testNestedIndependentVersioning(ctx);

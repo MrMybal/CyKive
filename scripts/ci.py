@@ -5,10 +5,13 @@ Runs every configuration whose toolchain is available on this machine and prints
 
   host-release   default compiler, Release, all tests + examples + CLI + benchmarks built
   host-asan      default compiler, Debug + AddressSanitizer (UBSan on GCC/Clang)
+  portable-endian  Release with CYKIVE_FORCE_PORTABLE_ENDIAN (runs the big-endian byte-wise paths)
   clang          Clang Release (Windows: LLVM install inside the MSVC environment)
   wsl-gcc        Windows only: GCC in WSL, Release with LZ4/Zstd codecs, then ASan+UBSan
   linux-codecs   Linux only: Release with LZ4/Zstd codecs (if the libraries are installed)
-  android        Android NDK arm64-v8a cross-compile (build only, nothing is executed)
+  android        Android NDK arm64-v8a cross-compile (build only)
+  android-device opt-in (--android-device): run the android build's tests on a connected adb device
+                 (pushed to /data/local/tmp/cykive-ci, removed afterwards)
   fuzz           long property-fuzz run on the host-release build
   libfuzzer      Clang libFuzzer target, time-boxed
   install        scripts/validate.py install + find_package consumer check
@@ -126,6 +129,11 @@ def step_host_asan() -> str:
                                           "-DCYKIVE_SANITIZE_ADDRESS=ON"])
 
 
+def step_portable_endian() -> str:
+    return cmake_build_test("portable-endian", ["-DCMAKE_BUILD_TYPE=Release", "-DCYKIVE_BUILD_TESTS=ON",
+                                                "-DCYKIVE_FORCE_PORTABLE_ENDIAN=ON"])
+
+
 def step_clang() -> str:
     clang = find_clang()
     if not clang:
@@ -219,6 +227,52 @@ def step_android() -> str:
     return f"arm64-v8a built with NDK {ndk.name} (not executed)"
 
 
+ANDROID_TESTS = [
+    "cykive_contracts", "cykive_reflection_regression", "cykive_binary_regression",
+    "cykive_versioning_regression", "cykive_json_convert_regression", "cykive_bitstream_delta_regression",
+    "cykive_security_fuzz_regression", "cykive_allocation_budgets", "cykive_net_snapshot_regression",
+    "cykive_property_fuzz",
+]
+
+
+def find_adb() -> str | None:
+    adb = shutil.which("adb")
+    if adb:
+        return adb
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or
+               (Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" if IS_WINDOWS
+                else Path.home() / "Android" / "Sdk"))
+    cand = sdk / "platform-tools" / ("adb.exe" if IS_WINDOWS else "adb")
+    return str(cand) if cand.exists() else None
+
+
+def step_android_device(serial: str) -> str:
+    adb = find_adb()
+    if adb is None:
+        raise Skip("adb not found")
+    bdir = BUILD / "ci-android"
+    if not (bdir / "cykive_contracts").exists():
+        raise Skip("android build missing (run the android step first)")
+    devices = [l.split(chr(9))[0] for l in run([adb, "devices"]).splitlines()[1:] if l.strip().endswith("device")]
+    if not devices:
+        raise Skip("no adb device connected")
+    dev = serial or devices[0]
+    base = [adb, "-s", dev]
+    remote = "/data/local/tmp/cykive-ci"
+    model = run([*base, "shell", "getprop", "ro.product.model"]).strip()
+    run([*base, "shell", "mkdir", "-p", remote])
+    try:
+        for t in ANDROID_TESTS:
+            run([*base, "push", str(bdir / t), f"{remote}/{t}"])
+        script = f"cd {remote} && chmod 755 cykive_* && fails=0 && for t in {' '.join(ANDROID_TESTS)}; do "                  f"./$t >/dev/null 2>&1 || {{ echo FAILED $t; fails=1; }}; done; echo DONE $fails"
+        out = run([*base, "shell", script])
+    finally:
+        subprocess.run([*base, "shell", "rm", "-rf", remote], capture_output=True)
+    if "DONE 0" not in out:
+        raise RuntimeError(out.strip())
+    return f"{len(ANDROID_TESTS)} test programs passed on {model} ({dev})"
+
+
 def step_fuzz(iterations: int) -> str:
     exe = BUILD / "ci-host-release" / ("cykive_property_fuzz.exe" if IS_WINDOWS else "cykive_property_fuzz")
     if not exe.exists():
@@ -263,15 +317,19 @@ def main() -> int:
     parser.add_argument("--skip", default="")
     parser.add_argument("--fuzz-iterations", type=int, default=20000)
     parser.add_argument("--libfuzzer-seconds", type=int, default=120)
+    parser.add_argument("--android-device", nargs="?", const="", default=None, metavar="SERIAL",
+                        help="also run the Android tests on an adb device (optionally a specific serial)")
     args = parser.parse_args()
 
     steps = [
         ("host-release", step_host_release),
         ("host-asan", step_host_asan),
+        ("portable-endian", step_portable_endian),
         ("clang", step_clang),
         ("wsl-gcc", step_wsl_gcc),
         ("linux-codecs", step_linux_codecs),
         ("android", step_android),
+        ("android-device", lambda: step_android_device(args.android_device or "")),
         ("fuzz", lambda: step_fuzz(args.fuzz_iterations)),
         ("libfuzzer", lambda: step_libfuzzer(args.libfuzzer_seconds)),
         ("install", step_install),
@@ -281,6 +339,8 @@ def main() -> int:
     results = []
     for name, fn in steps:
         if (only and name not in only) or name in skip:
+            continue
+        if name == "android-device" and args.android_device is None:
             continue
         t0 = time.time()
         print(f"[ci] {name} ...", flush=True)

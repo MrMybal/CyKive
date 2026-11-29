@@ -134,6 +134,12 @@ struct JsonValue {
 [[nodiscard]] std::string encodeBase64(const uint8_t* data, size_t size);
 [[nodiscard]] Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded);
 
+namespace detail {
+enum class Base64DecodeResult : uint8_t { Ok, BadLength, BadCharacter, BadPadding };
+// decodeBase64 into a caller-provided buffer (cleared first); same acceptance rules.
+[[nodiscard]] Base64DecodeResult decodeBase64Into(std::string_view encoded, std::vector<uint8_t>& out);
+} // namespace detail
+
 // Strict UTF-8 validation (RFC 3629): rejects overlong forms, UTF-16 surrogates (U+D800..U+DFFF),
 // code points above U+10FFFF and truncated / stray continuation bytes.
 [[nodiscard]] bool isValidUtf8(std::string_view text) noexcept;

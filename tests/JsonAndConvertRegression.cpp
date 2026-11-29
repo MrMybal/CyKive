@@ -1,9 +1,17 @@
 #include "cykive/CyKive.h"
 #include "TestHarness.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <iostream>
+#include <new>
 #include <limits>
 #include <map>
 #include <memory>
@@ -939,8 +947,1014 @@ void testDynamicJsonWireTypeValidation(test::TestContext& ctx) {
 
 } // namespace
 
-int main() {
+// ============================================================================================
+// Streaming typed writer / pull typed reader: equivalence with the JsonValue tree reference.
+// ============================================================================================
+
+// Heap allocation counter (allocation-budget regression checks below).
+static std::atomic<uint64_t> g_jsonTestAllocs{0};
+// MSVC debug iterators allocate a "container proxy" for every std container, so exact budgets
+// are only meaningful when iterator debugging is off (Release / RelWithDebInfo builds).
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+static constexpr bool kJsonExactBudgets = false;
+#else
+static constexpr bool kJsonExactBudgets = true;
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+// Every non-aligned form is replaced so that new/delete always pair up (sanitizers check it).
+void* operator new(size_t n) {
+    g_jsonTestAllocs.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(n != 0 ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](size_t n) { return ::operator new(n); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept {
+    g_jsonTestAllocs.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(n != 0 ? n : 1);
+}
+void* operator new[](size_t n, const std::nothrow_t& tag) noexcept { return ::operator new(n, tag); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete[](void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+
+namespace sj {
+
+enum class Color : uint8_t { Red = 1, Green = 2, Blue = 200 }; // value 3 has no name
+enum class Plain : int16_t { A = -5, B = 7 };                   // no EnumSchema: numbers
+
+struct Leaf {
+    int32_t a = 0;
+    double b = 0.0;
+    std::string tag;
+};
+
+struct SomeOnly { // its JSON (without metadata) is a single "__some" key
+    int32_t some = 0;
+};
+
+struct DupNames { // two fields share the JSON key "dup" (tree: last write wins)
+    int32_t x = 0;
+    int32_t y = 0;
+};
+
+struct BaseFields {
+    int32_t baseVal = 0;
+};
+
+struct DerivedFields : BaseFields {
+    int32_t own = 0;
+};
+
+struct WithTransient {
+    int32_t keep = 0;
+    int32_t cache = 42;
+};
+
+struct Aliased {
+    std::string name;
+    int32_t hp = 0;
+};
+
+struct Empty {};
+
+struct PolyBase {
+    virtual ~PolyBase() = default;
+};
+
+struct PolyA : PolyBase {
+    std::string s;
+};
+
+struct PolyB : PolyBase {
+    std::optional<std::optional<int32_t>> oo;
+};
+
+struct PolyC : PolyBase { // custom tree-only codec (setPolymorphicJsonCodec)
+    int32_t c = 0;
+};
+
+struct Rich {
+    bool flag = false;
+    int8_t i8 = 0;
+    int32_t i32 = 0;
+    int64_t i64 = 0;
+    uint8_t u8 = 0;
+    uint32_t u32 = 0;
+    uint64_t u64 = 0;
+    float f32 = 0.0f;
+    double f64 = 0.0;
+    std::string text;
+    Color color = Color::Red;
+    Plain plain = Plain::A;
+    std::vector<uint8_t> bytes;
+    std::vector<int32_t> ints;
+    std::vector<Leaf> leaves;
+    std::array<int16_t, 3> arr{};
+    std::vector<std::vector<float>> nested;
+    std::map<std::string, int32_t> smap;
+    std::unordered_map<std::string, int32_t> ustr; // same type as MaterialPreset::flags
+    std::unordered_map<int32_t, Leaf> umap;         // unordered, non-string keys
+    std::map<int32_t, std::string> imap;
+    std::optional<int32_t> oi;
+    std::optional<std::optional<int32_t>> ooi;
+    std::optional<std::unique_ptr<Leaf>> oup;
+    std::optional<std::optional<SomeOnly>> oosome;
+    std::optional<std::map<std::string, int32_t>> omap;
+    std::variant<std::monostate, int32_t, std::string, Leaf, std::vector<int32_t>> var;
+    std::unique_ptr<Leaf> up;
+    std::unique_ptr<PolyBase> poly;
+    std::shared_ptr<PolyBase> spoly;
+    DupNames dup;
+    DerivedFields derived;
+    WithTransient tr;
+    Aliased alias;
+    SomeOnly someOnly;
+    Empty empty;
+};
+
+struct EntityLite {
+    uint32_t id = 0;
+    std::string name;
+    float x = 0.0f;
+    float y = 0.0f;
+    int32_t health = 100;
+    std::vector<uint32_t> inventory;
+};
+
+struct WorldLite {
+    std::string level;
+    std::vector<EntityLite> entities;
+};
+
+} // namespace sj
+
+namespace cykive {
+
+template <>
+struct EnumSchema<sj::Color> {
+    static constexpr std::string_view kTypeName = "sj.Color";
+    static std::vector<EnumEntry> entries() { return {{"Red", 1}, {"Green", 2}, {"Blue \"200\"", 200}}; }
+};
+template <>
+struct TypeSchema<sj::Leaf> {
+    static constexpr std::string_view kTypeName = "sj.Leaf";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("a", &sj::Leaf::a);
+        s.template field<2>("b", &sj::Leaf::b).defaultValue(0.5);
+        s.template field<3>("tag", &sj::Leaf::tag);
+    }
+};
+template <>
+struct TypeSchema<sj::SomeOnly> {
+    static constexpr std::string_view kTypeName = "sj.SomeOnly";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) { s.template field<1>("__some", &sj::SomeOnly::some); }
+};
+template <>
+struct TypeSchema<sj::DupNames> {
+    static constexpr std::string_view kTypeName = "sj.DupNames";
+    static constexpr SchemaVersion kVersion = 2;
+    static void describe(auto& s) {
+        s.template field<1>("dup", &sj::DupNames::x);
+        s.template field<2>("dup", &sj::DupNames::y);
+    }
+};
+template <>
+struct TypeSchema<sj::DerivedFields> {
+    static constexpr std::string_view kTypeName = "sj.DerivedFields";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("own", &sj::DerivedFields::own);
+        s.template field<2>("baseVal", &sj::DerivedFields::baseVal);
+    }
+};
+template <>
+struct TypeSchema<sj::WithTransient> {
+    static constexpr std::string_view kTypeName = "sj.WithTransient";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("keep", &sj::WithTransient::keep).defaultValue(3);
+        s.template field<2>("cache", &sj::WithTransient::cache).transient().defaultValue(7);
+    }
+};
+template <>
+struct TypeSchema<sj::Aliased> {
+    static constexpr std::string_view kTypeName = "sj.Aliased";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("name", &sj::Aliased::name).alias("label").alias("title");
+        s.template field<2>("hp", &sj::Aliased::hp).alias("hitPoints").defaultValue(9);
+    }
+};
+template <>
+struct TypeSchema<sj::Empty> {
+    static constexpr std::string_view kTypeName = "sj.Empty";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto&) {}
+};
+template <>
+struct TypeSchema<sj::PolyBase> {
+    static constexpr std::string_view kTypeName = "sj.PolyBase";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto&) {}
+};
+template <>
+struct TypeSchema<sj::PolyA> {
+    static constexpr std::string_view kTypeName = "sj.PolyA";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<3>("s", &sj::PolyA::s);
+    }
+};
+template <>
+struct TypeSchema<sj::PolyB> {
+    static constexpr std::string_view kTypeName = "sj.PolyB";
+    static constexpr SchemaVersion kVersion = 3;
+    static void describe(auto& s) {
+        s.template field<3>("oo", &sj::PolyB::oo);
+    }
+};
+template <>
+struct TypeSchema<sj::PolyC> {
+    static constexpr std::string_view kTypeName = "sj.PolyC";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<2>("c", &sj::PolyC::c);
+    }
+};
+template <>
+struct TypeSchema<sj::Rich> {
+    static constexpr std::string_view kTypeName = "sj.Rich";
+    static constexpr SchemaVersion kVersion = 4;
+    static void describe(auto& s) {
+        using R = sj::Rich;
+        s.template field<1>("flag", &R::flag);
+        s.template field<2>("i8", &R::i8);
+        s.template field<4>("i32", &R::i32).defaultValue(-1);
+        s.template field<5>("i64", &R::i64);
+        s.template field<6>("u8", &R::u8);
+        s.template field<8>("u32", &R::u32);
+        s.template field<9>("u64", &R::u64);
+        s.template field<10>("f32", &R::f32);
+        s.template field<11>("f64", &R::f64);
+        s.template field<12>("text", &R::text).defaultValue(std::string("default text value"));
+        s.template field<13>("color", &R::color);
+        s.template field<14>("plain", &R::plain);
+        s.template field<15>("bytes", &R::bytes);
+        s.template field<17>("ints", &R::ints);
+        s.template field<18>("leaves", &R::leaves);
+        s.template field<19>("arr", &R::arr);
+        s.template field<20>("nested", &R::nested);
+        s.template field<21>("smap", &R::smap);
+        s.template field<22>("umap", &R::umap);
+        s.template field<23>("ustr", &R::ustr);
+        s.template field<24>("imap", &R::imap);
+        s.template field<26>("oi", &R::oi);
+        s.template field<27>("ooi", &R::ooi);
+        s.template field<28>("oup", &R::oup);
+        s.template field<29>("oosome", &R::oosome);
+        s.template field<30>("omap", &R::omap);
+        s.template field<31>("var", &R::var);
+        s.template field<32>("up", &R::up);
+        s.template field<34>("poly", &R::poly);
+        s.template field<35>("spoly", &R::spoly);
+        s.template field<36>("dup", &R::dup);
+        s.template field<37>("derived", &R::derived);
+        s.template field<38>("tr", &R::tr);
+        s.template field<39>("alias", &R::alias);
+        s.template field<40>("Upper", &R::someOnly); // sorts before "__type"
+        s.template field<41>("empty", &R::empty);
+    }
+};
+template <>
+struct TypeSchema<sj::EntityLite> {
+    static constexpr std::string_view kTypeName = "sj.EntityLite";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("id", &sj::EntityLite::id);
+        s.template field<2>("name", &sj::EntityLite::name);
+        s.template field<3>("x", &sj::EntityLite::x);
+        s.template field<4>("y", &sj::EntityLite::y);
+        s.template field<5>("health", &sj::EntityLite::health).defaultValue(100);
+        s.template field<6>("inventory", &sj::EntityLite::inventory);
+    }
+};
+template <>
+struct TypeSchema<sj::WorldLite> {
+    static constexpr std::string_view kTypeName = "sj.WorldLite";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("level", &sj::WorldLite::level);
+        s.template field<2>("entities", &sj::WorldLite::entities);
+    }
+};
+
+} // namespace cykive
+
+namespace {
+
+class SjRng {
+public:
+    explicit SjRng(uint64_t seed) : s_(seed) {}
+    uint64_t next() {
+        uint64_t z = (s_ += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31U);
+    }
+    size_t below(size_t n) { return n == 0 ? 0 : static_cast<size_t>(next() % n); }
+    bool chance(unsigned percent) { return below(100) < percent; }
+
+private:
+    uint64_t s_;
+};
+
+std::string sjString(SjRng& r, bool allowInvalidUtf8) {
+    static const char* const kPieces[] = {
+        "a", "Z", "0", " ", "_", "key", "\"", "\\", "/", "\b", "\f", "\n", "\r", "\t", "\x01", "\x1f", "\x7f",
+        "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xEF\xBF\xBF", "__some", "__type", "{}", "[1,2]"};
+    static const char* const kInvalid[] = {"\xC0\x80", "\xED\xA0\x80", "\xFF", "\x80", "\xE2\x82", "\xF4\x90\x80\x80"};
+    std::string s;
+    const size_t n = r.below(9);
+    for (size_t i = 0; i < n; ++i) {
+        if (allowInvalidUtf8 && r.chance(3)) {
+            s += kInvalid[r.below(std::size(kInvalid))];
+        } else {
+            s += kPieces[r.below(std::size(kPieces))];
+        }
+    }
+    if (r.chance(5)) s.append(20, 'x'); // beyond SSO
+    return s;
+}
+
+double sjDouble(SjRng& r, bool allowNonFinite) {
+    switch (r.below(allowNonFinite ? 14 : 11)) {
+        case 0: return 0.0;
+        case 1: return -0.0;
+        case 2: return 1.5;
+        case 3: return static_cast<double>(static_cast<int64_t>(r.next() % 2001) - 1000);
+        case 4: return 1e300;
+        case 5: return 5e-324;
+        case 6: return 0.1;
+        case 7: return 1e21;
+        case 8: return 123456789012345678.0;
+        case 9: return -2.5e-8;
+        case 10: {
+            uint64_t bits = r.next();
+            double d = 0.0;
+            std::memcpy(&d, &bits, sizeof d);
+            return std::isfinite(d) ? d : 3.0;
+        }
+        case 11: return std::numeric_limits<double>::quiet_NaN();
+        case 12: return std::numeric_limits<double>::infinity();
+        default: return -std::numeric_limits<double>::infinity();
+    }
+}
+
+float sjFloat(SjRng& r, bool allowNonFinite) {
+    const double d = sjDouble(r, allowNonFinite);
+    if (std::isfinite(d) && std::abs(d) > 1e38) return 3.25f;
+    return static_cast<float>(d);
+}
+
+sj::Leaf sjLeaf(SjRng& r, bool invalid, bool nonFinite) {
+    sj::Leaf l;
+    l.a = static_cast<int32_t>(r.next());
+    l.b = sjDouble(r, nonFinite);
+    l.tag = sjString(r, invalid);
+    return l;
+}
+
+sj::Rich sjRich(SjRng& r, bool invalid, bool nonFinite) {
+    sj::Rich d;
+    d.flag = r.chance(50);
+    d.i8 = static_cast<int8_t>(r.next());
+    d.i32 = static_cast<int32_t>(r.next());
+    d.i64 = r.chance(10) ? (std::numeric_limits<int64_t>::min)() : static_cast<int64_t>(r.next());
+    d.u8 = static_cast<uint8_t>(r.next());
+    d.u32 = static_cast<uint32_t>(r.next());
+    d.u64 = r.chance(10) ? (std::numeric_limits<uint64_t>::max)() : r.next();
+    d.f32 = sjFloat(r, nonFinite);
+    d.f64 = sjDouble(r, nonFinite);
+    d.text = sjString(r, invalid);
+    d.color = static_cast<sj::Color>(std::array<uint8_t, 4>{1, 2, 200, 3}[r.below(4)]);
+    d.plain = r.chance(50) ? sj::Plain::A : sj::Plain::B;
+    for (size_t i = r.below(6); i > 0; --i) d.bytes.push_back(static_cast<uint8_t>(r.next()));
+    const size_t nInts = r.chance(10) ? 20 + r.below(30) : r.below(5); // >= 16 uses the count table
+    for (size_t i = 0; i < nInts; ++i) d.ints.push_back(static_cast<int32_t>(r.next() % 1000));
+    for (size_t i = r.below(3); i > 0; --i) d.leaves.push_back(sjLeaf(r, invalid, nonFinite));
+    for (auto& a : d.arr) a = static_cast<int16_t>(r.next());
+    for (size_t i = r.below(3); i > 0; --i) {
+        std::vector<float> row;
+        for (size_t j = r.below(3); j > 0; --j) row.push_back(sjFloat(r, nonFinite));
+        d.nested.push_back(std::move(row));
+    }
+    for (size_t i = r.below(4); i > 0; --i) d.smap[sjString(r, invalid)] = static_cast<int32_t>(r.next());
+    for (size_t i = r.below(3); i > 0; --i) d.umap[static_cast<int32_t>(r.next())] = sjLeaf(r, invalid, nonFinite);
+    for (size_t i = r.below(4); i > 0; --i) d.ustr[sjString(r, invalid)] = static_cast<int32_t>(r.below(50));
+    for (size_t i = r.below(3); i > 0; --i) d.imap[static_cast<int32_t>(r.next())] = sjString(r, invalid);
+    if (r.chance(60)) d.oi = static_cast<int32_t>(r.next());
+    switch (r.below(3)) {
+        case 0: break;
+        case 1: d.ooi.emplace(std::nullopt); break;
+        default: d.ooi.emplace(static_cast<int32_t>(r.below(10))); break;
+    }
+    switch (r.below(3)) {
+        case 0: break;
+        case 1: d.oup.emplace(nullptr); break;
+        default: d.oup.emplace(std::make_unique<sj::Leaf>(sjLeaf(r, invalid, nonFinite))); break;
+    }
+    switch (r.below(3)) {
+        case 0: break;
+        case 1: d.oosome.emplace(std::nullopt); break;
+        default: d.oosome.emplace(sj::SomeOnly{static_cast<int32_t>(r.below(100))}); break;
+    }
+    if (r.chance(50)) {
+        d.omap.emplace();
+        if (r.chance(50)) (*d.omap)["__some"] = 1;
+        if (r.chance(30)) (*d.omap)["k"] = 2;
+    }
+    switch (r.below(5)) {
+        case 0: d.var = std::monostate{}; break;
+        case 1: d.var = static_cast<int32_t>(r.next()); break;
+        case 2: d.var = sjString(r, invalid); break;
+        case 3: d.var = sjLeaf(r, invalid, nonFinite); break;
+        default: d.var = std::vector<int32_t>{1, 2, static_cast<int32_t>(r.below(9))}; break;
+    }
+    if (r.chance(50)) d.up = std::make_unique<sj::Leaf>(sjLeaf(r, invalid, nonFinite));
+    const auto makePoly = [&]() -> std::unique_ptr<sj::PolyBase> {
+        switch (r.below(4)) {
+            case 0: return nullptr;
+            case 1: {
+                auto p = std::make_unique<sj::PolyA>();
+                p->s = sjString(r, invalid);
+                return p;
+            }
+            case 2: {
+                auto p = std::make_unique<sj::PolyB>();
+                if (r.chance(50)) p->oo.emplace(std::nullopt);
+                return p;
+            }
+            default: {
+                auto p = std::make_unique<sj::PolyC>();
+                p->c = static_cast<int32_t>(r.below(1000));
+                return p;
+            }
+        }
+    };
+    d.poly = makePoly();
+    d.spoly = makePoly();
+    d.dup.x = static_cast<int32_t>(r.below(10));
+    d.dup.y = static_cast<int32_t>(r.below(10));
+    d.derived.baseVal = static_cast<int32_t>(r.next());
+    d.derived.own = static_cast<int32_t>(r.next());
+    d.tr.keep = static_cast<int32_t>(r.below(100));
+    d.tr.cache = static_cast<int32_t>(r.below(100));
+    d.alias.name = sjString(r, invalid);
+    d.alias.hp = static_cast<int32_t>(r.below(100));
+    d.someOnly.some = static_cast<int32_t>(r.below(100));
+    return d;
+}
+
+void sjRegister(TypeRegistry& reg) {
+    registerPolymorphicJson<sj::PolyBase, sj::PolyA>(reg);
+    registerPolymorphicJson<sj::PolyBase, sj::PolyB>(reg);
+    const TypeInfo& info = reg.registerDerived<sj::PolyBase, sj::PolyC>();
+    // Tree-only codec: ignores streaming and uses writeStruct / currentPolymorphicJsonValue.
+    reg.setPolymorphicJsonCodec(
+        typeIdOf<sj::PolyBase>(),
+        info.typeId,
+        [](JsonWriter& writer, const void* basePtr) -> Status {
+            const auto* d = dynamic_cast<const sj::PolyC*>(static_cast<const sj::PolyBase*>(basePtr));
+            if (d == nullptr) return Status::error(ErrorCode::TypeMismatch, "PolyC write");
+            auto res = writer.writeStruct(*d);
+            return res ? Status::ok() : res.status();
+        },
+        [](JsonReader& reader, void* basePtr) -> Status {
+            auto* d = dynamic_cast<sj::PolyC*>(static_cast<sj::PolyBase*>(basePtr));
+            const JsonValue* v = reader.currentPolymorphicJsonValue();
+            if (d == nullptr || v == nullptr) return Status::error(ErrorCode::TypeMismatch, "PolyC read");
+            return reader.readStruct(*v, *d);
+        });
+}
+
+bool sameStatus(const Status& a, const Status& b) {
+    return a.code == b.code && a.message == b.message && a.path == b.path;
+}
+
+// Canonical text of a Rich object (tree writer), plus the transient field the writer skips.
+std::string sjCanonical(const sj::Rich& d, const TypeRegistry& reg) {
+    JsonWriteOptions o;
+    o.pretty = false;
+    o.typeRegistry = &reg;
+    JsonWriter w(o);
+    auto tree = w.writeStruct(d);
+    if (!tree) return "<unwritable:" + tree.status().toString() + ">";
+    return JsonWriter::formatJson(tree.value(), o) + "|cache=" + std::to_string(d.tr.cache);
+}
+
+void testStreamingWriterByteIdentity(test::TestContext& ctx, int scale, uint64_t seed) {
+    TypeRegistry reg;
+    sjRegister(reg);
+    SjRng r(0xC0FFEEULL ^ seed);
+    size_t compared = 0;
+    size_t failuresCompared = 0;
+    bool allIdentical = true;
+    for (int it = 0; it < 300 * scale; ++it) {
+        const bool invalid = r.chance(15);
+        const bool nonFinite = r.chance(50);
+        const sj::Rich doc = sjRich(r, invalid, nonFinite);
+        for (int combo = 0; combo < 32; ++combo) {
+            JsonWriteOptions o;
+            o.pretty = (combo & 1) != 0;
+            o.indentSpaces = std::array<int, 4>{0, 1, 2, 4}[static_cast<size_t>((combo >> 1) & 3)];
+            o.includeTypeMetadata = (combo & 8) != 0;
+            o.allowNonFiniteFloats = (combo & 16) != 0;
+            o.typeRegistry = &reg;
+
+            JsonWriter tree(o);
+            auto treeRes = tree.writeStruct(doc);
+            std::string streamed;
+            const bool streamOk = JsonWriter::writeToStringStreamOnly(doc, streamed, o);
+            auto full = JsonWriter::writeToString(doc, o);
+            if (treeRes) {
+                const std::string expected = JsonWriter::formatJson(treeRes.value(), o);
+                const bool same = streamOk && streamed == expected && full && full.value() == expected;
+                if (!same && allIdentical) {
+                    std::cerr << "[streaming writer mismatch] it=" << it << " combo=" << combo << "\n"
+                              << expected << "\n----\n" << streamed << "\n";
+                }
+                allIdentical = allIdentical && same;
+                ++compared;
+            } else {
+                const bool same = !streamOk && !full && sameStatus(full.status(), treeRes.status());
+                if (!same && allIdentical) {
+                    std::cerr << "[streaming writer error mismatch] it=" << it << " combo=" << combo << " "
+                              << treeRes.status().toString() << "\n";
+                }
+                allIdentical = allIdentical && same;
+                ++failuresCompared;
+            }
+        }
+    }
+    CYKIVE_CHECK(ctx, allIdentical);
+    CYKIVE_CHECK(ctx, compared > 3000);
+    CYKIVE_CHECK(ctx, failuresCompared > 100);
+
+    // Existing showcase type (aliases, polymorphic collider, unordered_map, base64).
+    MaterialPreset m;
+    m.displayName = "Glass \"clear\"\n";
+    m.spectralCurve = {0.25f, std::numeric_limits<float>::infinity()};
+    m.thumbnailBytes = {1, 2, 3, 4};
+    m.flags["b"] = 2;
+    m.flags["a"] = 1;
+    m.scalars["x"] = std::numeric_limits<double>::quiet_NaN();
+    m.custom = std::string("s");
+    TypeRegistry reg2;
+    registerPolymorphicJson<JsonPolyBase, JsonPolySphere>(reg2);
+    m.collider = std::make_unique<JsonPolySphere>();
+    for (int pretty = 0; pretty < 2; ++pretty) {
+        JsonWriteOptions o;
+        o.pretty = pretty != 0;
+        o.typeRegistry = &reg2;
+        JsonWriter tree(o);
+        auto treeRes = tree.writeStruct(m);
+        auto full = JsonWriter::writeToString(m, o);
+        CYKIVE_CHECK(ctx, treeRes && full && full.value() == JsonWriter::formatJson(treeRes.value(), o));
+    }
+
+    // Buffer-reusing overload.
+    std::string buffer = "stale content";
+    JsonWriteOptions o;
+    o.typeRegistry = &reg;
+    const sj::Rich doc = sjRich(r, false, true);
+    CYKIVE_CHECK(ctx, JsonWriter::writeToString(doc, buffer, o).isOk());
+    auto viaResult = JsonWriter::writeToString(doc, o);
+    CYKIVE_CHECK(ctx, viaResult && viaResult.value() == buffer);
+}
+
+std::string sjMutate(SjRng& r, std::string text) {
+    static const char kChars[] = "{}[]\",:0123456789-+.eEtfnul \\/*\x01\x80\xC3";
+    static const char* const kNumbers[] = {"1e400", "-9223372036854775809", "18446744073709551616", "1.5", "-0", "1e-400",
+                                           "4e-320", "256", "-1", "65536", "2147483648", "0.0", "1E2", "3", "true"};
+    static const char* const kStrings[] = {"\"\\u00e9\"", "\"\\ud83d\\ude00\"", "\"\\ud800\"", "\"NaN\"", "\"Infinity\"",
+                                           "\"Red\"", "\"Blue \\\"200\\\"\"", "\"AAEC\"", "\"A===\"", "\"sj.Leaf\"",
+                                           "\"cykive.i32\"", "\"cykive.string\"", "null", "{}", "[]", "{\"__some\":1}",
+                                           "{\"__float\":\"NaN\"}", "[[1,\"x\"]]", "\"\\/\"", "\"\xF0\x9F\x98\x80\""};
+    const size_t count = r.below(4);
+    for (size_t m = 0; m < count && !text.empty(); ++m) {
+        const size_t pos = r.below(text.size());
+        switch (r.below(10)) {
+            case 0: text[pos] = kChars[r.below(sizeof(kChars) - 1)]; break;
+            case 1: text.insert(pos, 1, kChars[r.below(sizeof(kChars) - 1)]); break;
+            case 2: text.erase(pos, 1 + r.below(3)); break;
+            case 3: { // duplicate a line (duplicate keys / extra elements in pretty text)
+                const size_t b = text.rfind('\n', pos);
+                const size_t e = text.find('\n', pos);
+                if (b != std::string::npos && e != std::string::npos && e > b) {
+                    std::string line = text.substr(b, e - b);
+                    if (!line.empty() && line.back() != ',') line.push_back(',');
+                    text.insert(b, line);
+                }
+                break;
+            }
+            case 4: { // delete a line
+                const size_t b = text.rfind('\n', pos);
+                const size_t e = text.find('\n', pos);
+                if (b != std::string::npos && e != std::string::npos && e > b) text.erase(b, e - b);
+                break;
+            }
+            case 5: { // comment after a structural character
+                const size_t p = text.find_first_of(",{[", pos);
+                if (p != std::string::npos) text.insert(p + 1, r.chance(50) ? "/* c */" : "// c\n");
+                break;
+            }
+            case 6: { // trailing comma
+                const size_t p = text.find_first_of("}]", pos);
+                if (p != std::string::npos) text.insert(p, ",");
+                break;
+            }
+            case 7: { // replace a number token
+                size_t p = text.find_first_of("-0123456789", pos);
+                if (p != std::string::npos) {
+                    size_t e = p;
+                    while (e < text.size() && std::strchr("-+.eE0123456789", text[e]) != nullptr) ++e;
+                    text.replace(p, e - p, kNumbers[r.below(std::size(kNumbers))]);
+                }
+                break;
+            }
+            case 8: { // replace a value after ':'
+                const size_t p = text.find(':', pos);
+                if (p != std::string::npos) {
+                    size_t e = p + 1;
+                    while (e < text.size() && text[e] == ' ') ++e;
+                    if (e < text.size() && text[e] == '"') {
+                        size_t q = e + 1;
+                        while (q < text.size() && text[q] != '"') q += text[q] == '\\' ? size_t{2} : size_t{1};
+                        if (q < text.size()) text.replace(e, q - e + 1, kStrings[r.below(std::size(kStrings))]);
+                    } else {
+                        text.insert(e, kStrings[r.below(std::size(kStrings))]);
+                    }
+                }
+                break;
+            }
+            default: { // rename a key to an alias / metadata name
+                static const char* const kKeys[] = {"\"label\"", "\"title\"", "\"hitPoints\"", "\"__type\"",
+                                                    "\"__version\"", "\"__some\"", "\"value\"", "\"__variantType\"",
+                                                    "\"dup\"", "\"cache\"", "\"zzz\""};
+                const size_t p = text.find("\":", pos);
+                if (p != std::string::npos) {
+                    const size_t b = text.rfind('"', p - 1);
+                    if (b != std::string::npos && b < p) text.replace(b, p - b + 1, kKeys[r.below(std::size(kKeys))]);
+                }
+                break;
+            }
+        }
+    }
+    return text;
+}
+
+JsonReadOptions sjReadOptions(SjRng& r, const TypeRegistry& reg) {
+    JsonReadOptions ro;
+    ro.typeRegistry = &reg;
+    switch (r.below(8)) {
+        case 0: ro.allowComments = true; ro.allowTrailingCommas = true; break;
+        case 1: ro.limits.maxDepth = static_cast<uint32_t>(2 + r.below(6)); break;
+        case 2: ro.limits.maxStringBytes = 3 + r.below(40); break;
+        case 3: ro.limits.maxSequenceElements = 1 + r.below(12); break;
+        case 4: ro.limits.maxTotalAllocationBytes = 200 + r.below(20000); break;
+        case 5: ro.limits.maxStructFields = static_cast<uint32_t>(1 + r.below(12)); break;
+        case 6: ro.limits.verifyRootTypeId = false; ro.allowComments = r.chance(50); break;
+        default: break;
+    }
+    return ro;
+}
+
+void testPullReaderEquivalence(test::TestContext& ctx, int scale, uint64_t seed) {
+    TypeRegistry reg;
+    sjRegister(reg);
+    SjRng r(0x5EED1234ULL ^ seed);
+    size_t accepted = 0, rejected = 0, delegated = 0;
+    bool consistent = true;
+    for (int it = 0; it < 1500 * scale; ++it) {
+        const sj::Rich doc = sjRich(r, false, true);
+        JsonWriteOptions wo;
+        wo.pretty = r.chance(70);
+        wo.indentSpaces = static_cast<int>(r.below(4));
+        wo.includeTypeMetadata = r.chance(70);
+        wo.typeRegistry = &reg;
+        auto js = JsonWriter::writeToString(doc, wo);
+        if (!js) {
+            consistent = false;
+            continue;
+        }
+        for (int m = 0; m < 6; ++m) {
+            const std::string text = m == 0 ? js.value() : sjMutate(r, js.value());
+            const JsonReadOptions ro = m == 0 ? JsonReadOptions{} : sjReadOptions(r, reg);
+            JsonReadOptions roReg = ro;
+            roReg.typeRegistry = &reg;
+
+            sj::Rich viaPull;
+            const auto outcome = JsonReader::readFromStringPullOnly(text, viaPull, roReg);
+            sj::Rich viaRef;
+            Status refSt;
+            auto tree = JsonReader::parseJson(text, roReg);
+            if (!tree) {
+                refSt = tree.status();
+            } else {
+                JsonReader reader(roReg);
+                refSt = reader.readStruct(tree.value(), viaRef);
+            }
+            sj::Rich viaFull;
+            const Status fullSt = JsonReader::readFromString(text, viaFull, roReg);
+
+            bool ok = sameStatus(fullSt, refSt);
+            switch (outcome) {
+                case JsonReader::PullOutcome::Accepted:
+                    ++accepted;
+                    ok = ok && refSt.isOk() && sjCanonical(viaPull, reg) == sjCanonical(viaRef, reg);
+                    break;
+                case JsonReader::PullOutcome::Rejected:
+                    ++rejected;
+                    ok = ok && !refSt.isOk();
+                    break;
+                case JsonReader::PullOutcome::Delegated:
+                    ++delegated;
+                    break;
+            }
+            if (refSt.isOk()) {
+                ok = ok && sjCanonical(viaFull, reg) == sjCanonical(viaRef, reg);
+            }
+            if (!ok && consistent) {
+                std::cerr << "[pull reader mismatch] it=" << it << " m=" << m << " outcome="
+                          << static_cast<int>(outcome) << " ref=" << refSt.toString() << " full=" << fullSt.toString()
+                          << "\n" << text << "\n";
+            }
+            consistent = consistent && ok;
+        }
+    }
+    std::cout << "[pull reader] accepted=" << accepted << " rejected=" << rejected << " delegated=" << delegated << "\n";
+    CYKIVE_CHECK(ctx, consistent);
+    CYKIVE_CHECK(ctx, accepted > 1500);
+    CYKIVE_CHECK(ctx, rejected > 1000);
+    CYKIVE_CHECK(ctx, delegated > 10);
+}
+
+void testPullReaderTargetedCases(test::TestContext& ctx) {
+    TypeRegistry reg;
+    sjRegister(reg);
+    JsonReadOptions ro;
+    ro.typeRegistry = &reg;
+    const auto compare = [&](std::string_view text, const JsonReadOptions& opts) {
+        sj::Rich a;
+        sj::Rich b;
+        const Status sa = JsonReader::readFromString(text, a, opts);
+        Status sb;
+        auto tree = JsonReader::parseJson(text, opts);
+        if (!tree) {
+            sb = tree.status();
+        } else {
+            JsonReader reader(opts);
+            sb = reader.readStruct(tree.value(), b);
+        }
+        return sameStatus(sa, sb) && (!sb.isOk() || sjCanonical(a, reg) == sjCanonical(b, reg));
+    };
+    const auto expectSame = [&](std::string_view text, const JsonReadOptions& opts) {
+        const bool same = compare(text, opts);
+        ctx.check(same, "pull reader == tree reader", __FILE__, __LINE__);
+        if (!same) std::cerr << "  for: " << text << "\n";
+    };
+    // Duplicate keys: last one wins (tree path).
+    sj::Rich dupOut;
+    const std::string dupText = R"({"i32": 1, "i32": 2, "leaves": [{"a": 1, "a": 5}]})";
+    CYKIVE_CHECK(ctx, JsonReader::readFromStringPullOnly(dupText, dupOut, ro) == JsonReader::PullOutcome::Delegated);
+    expectSame(dupText, ro);
+    CYKIVE_CHECK(ctx, JsonReader::readFromString(dupText, dupOut, ro).isOk() && dupOut.i32 == 2 &&
+                          dupOut.leaves.size() == 1 && dupOut.leaves[0].a == 5);
+    // Escaped duplicate key ("a" vs "\u0061") is still a duplicate.
+    expectSame(R"({"text": "x", "te\u0078t": "y"})", ro);
+    // Aliases, transient, defaults, metadata keys in unusual positions.
+    expectSame(R"({"Upper": {"__some": 3}, "__version": 4, "alias": {"title": "t", "label": "l"},
+                                 "tr": {"cache": 99}, "__type": "sj.Rich"})", ro);
+    expectSame(R"({"__type": "sj.Other"})", ro);
+    expectSame(R"({"__version": 70000})", ro);
+    expectSame(R"({"__version": "4"})", ro);
+    expectSame(R"({"f32": {"__float": "-Infinity", "junk": [1, {"a": "}"}]}, "f64": {"__float": 1}})", ro);
+    expectSame(R"({"f64": {"__float": "nan"}})", ro);
+    expectSame(R"({"ooi": {"__some": null}, "oosome": {"__some": {"__some": 4}}, "oup": {"__some": null}})", ro);
+    expectSame(R"({"ooi": {"__some": 1, "x": 2}})", ro);
+    expectSame(R"({"bytes": [1, 2, 255], "imap": [[1, "a"], [1, "b"]]})", ro);
+    expectSame(R"({"bytes": "AAE=", "umap": [[3, {"a": 1}], [-1, {"tag": "x"}]]})", ro);
+    expectSame(R"({"bytes": "AAE"})", ro);
+    expectSame(R"({"bytes": [1, 256]})", ro);
+    expectSame(R"({"imap": [[1, "a", 3]]})", ro);
+    expectSame(R"({"imap": [[1]]})", ro);
+    expectSame(R"({"var": {"value": 5, "__variantType": "cykive.i32"}})", ro);
+    expectSame(R"({"var": {"__variantType": null}})", ro);
+    expectSame(R"({"var": {"__variantType": "nope", "value": 1}})", ro);
+    expectSame(R"({"poly": {"s": "z", "__type": "sj.PolyA", "zz": [1]}, "spoly": {"__type": "sj.PolyC", "c": 8}})", ro);
+    expectSame(R"({"poly": {"__type": "sj.Unknown"}})", ro);
+    expectSame(R"({"color": "Blue \"200\"", "plain": 7, "u8": 255, "i8": -128, "u64": 18446744073709551615})", ro);
+    expectSame(R"({"i64": -9223372036854775809})", ro);
+    expectSame(R"({"f64": -9223372036854775809, "f32": 1e39})", ro);
+    expectSame(R"({"flag": 2, "arr": [1, 2, 3, 4, 5], "nested": [[1.5], []]})", ro);
+    expectSame(R"({"flag": 0.5})", ro);
+    expectSame(R"({"text": "\ud83d\ude00\u00e9\n\/"})", ro);
+    JsonReadOptions jsonc = ro;
+    jsonc.allowComments = true;
+    jsonc.allowTrailingCommas = true;
+    expectSame("// head\n{ /* a */ \"ints\": [1, 2, /* x ] */ 3,], \"smap\": {\"k\": 1, // }\n},}", jsonc);
+    expectSame("{\"ints\": [1, 2,]}", ro);
+    expectSame("{} /* unterminated", jsonc);
+    expectSame("{\"ints\": [1 /", jsonc);
+    // Count table (>= 16 elements) and nesting.
+    std::string big = "{\"ints\": [";
+    for (int i = 0; i < 100; ++i) big += (i != 0 ? "," : "") + std::to_string(i);
+    big += "], \"nested\": [[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17], []]}";
+    expectSame(big, ro);
+    sj::Rich bigOut;
+    CYKIVE_CHECK(ctx, JsonReader::readFromStringPullOnly(big, bigOut, ro) == JsonReader::PullOutcome::Accepted &&
+                          bigOut.ints.size() == 100 && bigOut.ints[99] == 99 && bigOut.nested[0].size() == 17);
+    // Limits.
+    JsonReadOptions lim = ro;
+    lim.limits.maxSequenceElements = 3;
+    expectSame(R"({"ints": [1, 2, 3]})", lim);
+    expectSame(R"({"ints": [1, 2, 3, 4]})", lim);
+    expectSame(R"({"smap": {"a": 1, "b": 2, "c": 3, "d": 4}})", lim);
+    expectSame(R"({"smap": {"a": 1, "a": 2, "a": 3, "b": 4}})", lim);
+    lim = ro;
+    lim.limits.maxDepth = 2;
+    expectSame(R"({"leaves": [{"a": 1}]})", lim);
+    expectSame(R"({"leaves": []})", lim);
+    lim = ro;
+    lim.limits.maxStringBytes = 4;
+    expectSame(R"({"text": "abcd"})", lim);
+    expectSame(R"({"text": "abcde"})", lim);
+    expectSame(R"({"text": "ab\u00e9"})", lim);
+    lim = ro;
+    lim.limits.maxTotalAllocationBytes = 300;
+    expectSame(R"({"text": "abcd"})", lim);
+    expectSame(R"({"ints": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]})", lim);
+    lim = ro;
+    lim.limits.maxStructFields = 2;
+    expectSame(R"({"__type": "sj.Rich", "__version": 4, "i8": 1, "i32": 2})", lim);
+    expectSame(R"({"i8": 1, "i32": 2, "zz": 3})", lim);
+    // Invalid documents never touch `out`.
+    sj::Rich untouched;
+    untouched.i32 = 1234;
+    CYKIVE_CHECK(ctx, !JsonReader::readFromString(R"({"i32": 5, "i64": })", untouched, ro).isOk() &&
+                          untouched.i32 == 1234);
+}
+
+void testPullReaderAliasesAndMigrations(test::TestContext& ctx, int scale, uint64_t seed) {
+    TypeRegistry reg;
+    registerPolymorphicJson<JsonPolyBase, JsonPolySphere>(reg);
+    MigrationRegistry migrations;
+    (void)migrations.addMigration<CameraV1, CameraV2>([](const CameraV1& v1, CameraV2& v2) {
+        v2.fovRad = static_cast<double>(v1.fovDeg) * 0.017453292519943295;
+        v2.nearClip = static_cast<double>(v1.nearClip);
+    });
+    (void)migrations.addMigration<CameraV2, CameraV3>([](const CameraV2& v2, CameraV3& v3) {
+        v3.fovRad = v2.fovRad;
+        v3.nearClip = v2.nearClip;
+        v3.farClip = v2.farClip;
+    });
+    (void)migrations.addMigration<CameraV3, CameraV4>([](const CameraV3& v3, CameraV4& v4) {
+        v4.fovRad = v3.fovRad;
+        v4.nearClip = v3.nearClip;
+        v4.farClip = v3.farClip;
+        v4.reverseZ = v3.reverseZ;
+    });
+    migrations.attachJsonDecoder<CameraV1>();
+    migrations.attachJsonDecoder<CameraV2>();
+    migrations.attachJsonDecoder<CameraV3>();
+
+    SjRng r(0xA11A5ULL ^ seed);
+    bool consistent = true;
+    size_t accepted = 0;
+    const auto canon = [&](const auto& v) {
+        JsonWriteOptions o;
+        o.pretty = false;
+        o.typeRegistry = &reg;
+        JsonWriter w(o);
+        auto t = w.writeStruct(v);
+        return t ? JsonWriter::formatJson(t.value(), o) : std::string("<err>");
+    };
+    for (int it = 0; it < 600 * scale; ++it) {
+        std::string text;
+        if (it % 2 == 0) {
+            text = "{\"__type\": \"cyngine.Camera\", \"__version\": " + std::to_string(1 + r.below(5)) +
+                   ", \"fovDeg\": 45.5, \"nearClip\": 0.5, \"fovRad\": 1.25, \"farClip\": 900, \"reverseZ\": false, "
+                   "\"projection\": \"Ortho\"}";
+        } else {
+            MaterialPreset m;
+            m.displayName = sjString(r, false);
+            m.ior = sjDouble(r, false);
+            m.spectralCurve = {0.5f, 1.5f};
+            m.flags["f"] = 1;
+            if (r.chance(50)) m.collider = std::make_unique<JsonPolySphere>();
+            JsonWriteOptions wo;
+            wo.typeRegistry = &reg;
+            text = JsonWriter::writeToString(m, wo).value();
+            static const char* const kRenames[][2] = {{"\"displayName\"", "\"name\""},
+                                                      {"\"displayName\"", "\"mat_name\""},
+                                                      {"\"ior\"", "\"refractionIndex\""}};
+            const auto& ren = kRenames[r.below(3)];
+            const size_t p = text.find(ren[0]);
+            if (p != std::string::npos && r.chance(70)) text.replace(p, std::strlen(ren[0]), ren[1]);
+        }
+        for (int m = 0; m < 4; ++m) {
+            const std::string t = m == 0 ? text : sjMutate(r, text);
+            JsonReadOptions ro = sjReadOptions(r, reg);
+            ro.typeRegistry = &reg;
+            if (it % 2 == 0) ro.migrations = &migrations;
+            const auto check = [&](auto tag) {
+                using T = decltype(tag);
+                T a{};
+                T b{};
+                const auto outcome = JsonReader::readFromStringPullOnly(t, a, ro);
+                Status sb;
+                auto tree = JsonReader::parseJson(t, ro);
+                if (!tree) {
+                    sb = tree.status();
+                } else {
+                    JsonReader reader(ro);
+                    sb = reader.readStruct(tree.value(), b);
+                }
+                T c{};
+                const Status sc = JsonReader::readFromString(t, c, ro);
+                bool ok = sameStatus(sc, sb);
+                if (outcome == JsonReader::PullOutcome::Accepted) {
+                    ++accepted;
+                    ok = ok && sb.isOk() && canon(a) == canon(b);
+                } else if (outcome == JsonReader::PullOutcome::Rejected) {
+                    ok = ok && !sb.isOk();
+                }
+                if (sb.isOk()) ok = ok && canon(c) == canon(b);
+                if (!ok && consistent) std::cerr << "[alias/migration mismatch] " << sb.toString() << "\n" << t << "\n";
+                consistent = consistent && ok;
+            };
+            if (it % 2 == 0) {
+                check(CameraV4{});
+            } else {
+                check(MaterialPreset{});
+            }
+        }
+    }
+    CYKIVE_CHECK(ctx, consistent);
+    CYKIVE_CHECK(ctx, accepted > 400);
+}
+
+void testStreamingJsonAllocationBudget(test::TestContext& ctx) {
+    sj::WorldLite w;
+    w.level = "Level_With_A_Long_Name";
+    w.entities.resize(1000);
+    for (size_t i = 0; i < w.entities.size(); ++i) {
+        auto& e = w.entities[i];
+        e.id = static_cast<uint32_t>(i);
+        e.name = "Goblin_" + std::to_string(i);
+        e.x = static_cast<float>(i) * 0.5f;
+        e.y = 1.25f;
+        e.health = static_cast<int32_t>(i % 100);
+        e.inventory = {1, 2, static_cast<uint32_t>(i)};
+    }
+    std::string text;
+    CYKIVE_CHECK(ctx, JsonWriter::writeToString(w, text).isOk()); // warm-up: buffer + tables
+    uint64_t before = g_jsonTestAllocs.load();
+    CYKIVE_CHECK(ctx, JsonWriter::writeToString(w, text).isOk());
+    const uint64_t writeAllocs = g_jsonTestAllocs.load() - before;
+    CYKIVE_CHECK(ctx, !kJsonExactBudgets || writeAllocs <= 2); // reused buffer: no per-entity allocation
+
+    sj::WorldLite r;
+    CYKIVE_CHECK(ctx, JsonReader::readFromString(text, r).isOk());
+    before = g_jsonTestAllocs.load();
+    CYKIVE_CHECK(ctx, JsonReader::readFromString(text, r).isOk());
+    const uint64_t readAllocs = g_jsonTestAllocs.load() - before;
+    // Target's own storage: one inventory vector per entity (names fit SSO) + a few per document.
+    CYKIVE_CHECK(ctx, !kJsonExactBudgets || readAllocs <= w.entities.size() + 16);
+    CYKIVE_CHECK(ctx, r.entities.size() == w.entities.size() && r.entities[999].name == "Goblin_999" &&
+                          r.entities[999].inventory == w.entities[999].inventory);
+    std::cout << "[json allocations] write=" << writeAllocs << " read=" << readAllocs << " (1000 entities)\n";
+}
+
+} // namespace
+
+// Optional arguments for long runs: <iteration scale> <seed>.
+int main(int argc, char** argv) {
+    const int scale = argc > 1 ? std::max(1, std::atoi(argv[1])) : 1;
+    const uint64_t seed = argc > 2 ? std::strtoull(argv[2], nullptr, 0) : 0;
     cykive::test::TestContext ctx;
+    testStreamingWriterByteIdentity(ctx, scale, seed);
+    testPullReaderEquivalence(ctx, scale, seed);
+    testPullReaderTargetedCases(ctx);
+    testPullReaderAliasesAndMigrations(ctx, scale, seed);
+    testStreamingJsonAllocationBudget(ctx);
     testTypedJsonRoundTripAndDeterminism(ctx);
     testAliasesAndJsonc(ctx);
     testJsonMigrationChainV1ToV4(ctx);

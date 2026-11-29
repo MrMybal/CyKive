@@ -16,7 +16,8 @@ The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separa
 ## 0.2.0: runtime performance and hardening
 
 - The binary writer encodes in one pass and produces the same bytes as before. A reused `BinaryWriter` with `writeDocumentTo` does not allocate in steady state. On a 10,000-entity save, writing is about 8x faster and reading about 5x faster. Struct reads allocate only for their own containers.
-- Deltas are bit-packed, with a 32-bit fingerprint header. They add batched packets (`writeDeltaHeader`/`writeDeltaBody`), opt-in quantization from `.range()` and `DeltaValueCodec<T>`. **The delta format changed**: deltas from earlier builds cannot be applied. The `.cykive` file format is unchanged.
+- Deltas are bit-packed, with a 32-bit fingerprint header. They add batched packets (`writeDeltaHeader`/`writeDeltaBody`), opt-in quantization from `.range()` and `DeltaValueCodec<T>`. Integers are sent relative to the baseline; strings and byte buffers as prefix/suffix edits; sequences, maps, optionals, variants and non-polymorphic pointers as nested per-element deltas. A mismatching baseline gives `DeltaIncompatible`. **The delta format changed**: deltas from earlier builds cannot be applied. The `.cykive` file format is unchanged.
+- Typed JSON is streamed: writing no longer builds a `JsonValue` tree (about 16x faster, no allocation per entity) and reading decodes straight into the target (about 9x faster). Output and accept/reject behavior are byte-for-byte identical to the tree-based path. `DynamicDocument` nodes come from a pool (7 instead of 34 allocations per entity).
 - Stricter decoding rejects:
   - trailing bytes in nested blocks;
   - duplicate field IDs and map keys;
@@ -27,14 +28,15 @@ The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separa
   - dynamic JSON whose child wire types contradict their container.
 - Types that share a `kTypeName` (historical versions) get separate reflection entries. `setField` range-checks values. Clearing the `HasChecksum` bit no longer disables verification.
 - `std::string_view` and `std::span<const uint8_t>` fields are read zero-copy from uncompressed documents.
-- Optional `CyKive::Lz4` and `CyKive::Zstd` codec targets (`CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD`) and the `cykive::net::SnapshotHistory` helper for acknowledged-baseline netcode.
-- Tooling: a property fuzzer in CTest, a libFuzzer target (`CYKIVE_BUILD_LIBFUZZER`), a game benchmark (`CYKIVE_BUILD_BENCHMARKS`), an allocation-budget test and `scripts/ci.py`. That script runs the local matrix: MSVC, ASan, Clang, GCC in WSL, the Android NDK build, fuzzing and the install check.
+- Optional `CyKive::Lz4` (codec ID `LZ42`, with its own XXH64 of the content) and `CyKive::Zstd` (`ZST2`, frame checksum required, streaming decompression) targets: `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD`.
+- `cykive::net::SnapshotHistory` for acknowledged-baseline netcode: entities keep a stable ID, so spawns and despawns do not force a full snapshot. Ticks may wrap (serial-number arithmetic), and steady-state decoding does not allocate.
+- Tooling: a property fuzzer in CTest, a libFuzzer target (`CYKIVE_BUILD_LIBFUZZER`), a game benchmark (`CYKIVE_BUILD_BENCHMARKS`), an allocation-budget test and `scripts/ci.py`. That script runs the local matrix: MSVC, ASan, Clang, a portable-endian build (`CYKIVE_FORCE_PORTABLE_ENDIAN`, which runs the big-endian byte-wise paths), GCC in WSL, the Android NDK build, fuzzing and the install check.
 
 ## Limitations
 
 - This source tree does not supply prebuilt platform packages. Build presets and the Android helper do not establish universal target compatibility.
-- Compression uses `ICompressionCodec`. The optional LZ4/Zstd adapters need the system libraries, which are not bundled; they were validated on Linux only.
-- The Android and big-endian code paths are compiled but were not executed: no device or emulator was available.
+- Compression uses `ICompressionCodec`. The optional LZ4/Zstd adapters need the libraries, which are not bundled. They were validated on Linux (GCC) and Windows (MSVC, Clang).
+- Android arm64 was validated on a Meta Quest 3 (Android 14, NEON). Big-endian byte order is covered by the portable-endian build only; no big-endian CPU or emulator was run.
 - Typed JSON emits non-finite floats as `null`. Use dynamic wire conversion when preserving binary type information matters; arbitrary JSON is not necessarily a CyKive document.
 - Deltas require a compatible type, schema and baseline; they do not replace schema migrations.
 - Read limits apply to decoding. The CLI loads its input file into memory before decoding.

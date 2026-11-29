@@ -118,12 +118,16 @@ int main() {
         World w = makeWorld(10000);
         std::vector<uint8_t> bin;
         auto mw = measure(20, [&] { bin = BinaryWriter::writeDocument(w).value(); });
+        BinaryWriter reusedWriter;
+        std::vector<uint8_t> reusedOut;
+        auto mwr = measure(20, [&] { (void)reusedWriter.writeDocumentTo(reusedOut, w); });
         World r;
         auto mr = measure(20, [&] { (void)BinaryReader::readDocument(bin, r); });
         WriteOptions nc; nc.computeChecksum = false;
         auto mwNc = measure(20, [&] { bin = BinaryWriter::writeDocument(w, nc).value(); });
         std::printf("[A] Save 10k entities: size=%zu B (%.1f B/entity)\n", bin.size(), double(bin.size()) / 10000);
         std::printf("    write: %.2f ms (%.0f ns/entity, %.1f allocs/entity) | no checksum: %.2f ms\n", mw.ns / 1e6, mw.ns / 10000, mw.allocs / 10000, mwNc.ns / 1e6);
+        std::printf("    write, reused BinaryWriter + buffer (writeDocumentTo): %.2f ms (%.0f ns/entity, %.2f allocs/entity)\n", mwr.ns / 1e6, mwr.ns / 10000, mwr.allocs / 10000);
         std::printf("    read : %.2f ms (%.0f ns/entity, %.1f allocs/entity)\n", mr.ns / 1e6, mr.ns / 10000, mr.allocs / 10000);
         std::string js;
         auto mj = measure(3, [&] { js = JsonWriter::writeToString(w).value(); });

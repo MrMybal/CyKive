@@ -65,9 +65,16 @@ concept HasDeltaValueCodec = requires(const T& c, T& m, BitWriter& w, BitReader&
 //   payload      := struct body (nested struct) | scalar bits | sequence/array mask | blob
 //   scalar bits  := bool 1 bit, (u)int8/16 8/16 bits, (u)int32/64 bit-packed zigzag varint of
 //                   (current - baseline), float 32 bits, double 64 bits (or quantized, opt-in)
-//   vector       := [masked:1] masked ? [count:varint][per element changed bit + payload]
-//                                     : aligned length-prefixed CyKive value blob
-//   map / other  := aligned length-prefixed CyKive value blobs (removals + upserts for maps)
+//   string/bytes := [edit:1] edit ? [baseLen][prefix][suffix][middleLen][middle bytes]
+//                                 : [len][bytes]   (bit-packed, shorter form chosen)
+//   vector       := [elementWise:1] elementWise ? [baseCount][count][per element value delta]
+//                                               : aligned length-prefixed CyKive value blob
+//   array        := per element value delta
+//   optional     := [engaged:1][value delta against the baseline value or a default value]
+//   variant      := [sameAlternative:1][index varint if changed][alternative value delta]
+//   unique/shared_ptr (non-polymorphic) := [present:1][pointee value delta]
+//   map          := [removedCount] keys, [upsertCount] (key, [existed:1], value delta)
+//   other        := aligned length-prefixed CyKive value blob (e.g. polymorphic pointers)
 class DeltaCodec {
 public:
     template <HasTypeSchema T>
@@ -487,6 +494,72 @@ private:
     }
 
     // ---- write -------------------------------------------------------------------------------
+    template <typename U>
+    static constexpr bool kTextLike = std::is_same_v<U, std::string> || kIsByteVector<U>;
+
+    template <typename U>
+    [[nodiscard]] static consteval bool isPlainSmartPtr() {
+        if constexpr (kIsSmartPtr<U>) {
+            return !std::is_polymorphic_v<typename U::element_type>;
+        } else {
+            return false;
+        }
+    }
+
+    template <typename U>
+    static constexpr bool kPlainSmartPtr = isPlainSmartPtr<U>();
+
+    // Raw bytes, bit-packed (no byte alignment).
+    template <typename Text>
+    static void putBytes(BitWriter& w, const Text& t, size_t from, size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            w.writeBitsFast(static_cast<uint64_t>(static_cast<uint8_t>(t[from + i])), 8);
+        }
+    }
+
+    // Bit-packed size of a varint written by putVarBits.
+    [[nodiscard]] static size_t varBitsSize(uint64_t v) noexcept {
+        size_t groups = 1;
+        while (v >= 0x80ULL) {
+            v >>= 7U;
+            ++groups;
+        }
+        return groups * 8U;
+    }
+
+    // String / byte buffer: [edit:1] then either
+    //   edit    : [baseLen][prefix][suffix][middleLen][middle bytes] (keeps `prefix` leading and
+    //             `suffix` trailing bytes of the receiver's baseline), or
+    //   replace : [len][bytes],
+    // whichever is shorter.
+    template <typename Text>
+    static void putTextEdit(BitWriter& w, const Text& base, const Text& cur) {
+        const size_t maxCommon = base.size() < cur.size() ? base.size() : cur.size();
+        size_t prefix = 0;
+        while (prefix < maxCommon && base[prefix] == cur[prefix]) ++prefix;
+        size_t suffix = 0;
+        while (suffix < maxCommon - prefix &&
+               base[base.size() - 1 - suffix] == cur[cur.size() - 1 - suffix]) {
+            ++suffix;
+        }
+        const size_t middle = cur.size() - prefix - suffix;
+        const size_t editBits = varBitsSize(base.size()) + varBitsSize(prefix) + varBitsSize(suffix) +
+                                varBitsSize(middle) + middle * 8U;
+        const size_t replaceBits = varBitsSize(cur.size()) + cur.size() * 8U;
+        const bool edit = editBits < replaceBits;
+        w.writeBit(edit);
+        if (edit) {
+            putVarBits(w, base.size());
+            putVarBits(w, prefix);
+            putVarBits(w, suffix);
+            putVarBits(w, middle);
+            putBytes(w, cur, prefix, middle);
+        } else {
+            putVarBits(w, cur.size());
+            putBytes(w, cur, 0, cur.size());
+        }
+    }
+
     // Writes [changed:1][payload?] for one value and returns whether it changed.
     template <typename U>
     static bool writeValueDelta(
@@ -501,27 +574,7 @@ private:
             err = Status::error(ErrorCode::DepthLimitExceeded, "Delta write max depth exceeded");
             return false;
         }
-        if constexpr (HasDeltaValueCodec<U>) {
-            if (valueEquals(base, cur, opts)) {
-                w.writeBit(false);
-                return false;
-            }
-            w.writeBit(true);
-            DeltaValueCodec<U>::write(cur, w);
-            return true;
-        } else if constexpr (kBitScalar<U>) {
-            if (valueEquals(base, cur, opts)) {
-                w.writeBit(false);
-                return false;
-            }
-            w.writeBit(true);
-            if constexpr (kDeltaInt<U>) {
-                putIntDelta(w, base, cur);
-            } else {
-                putScalar(w, cur, info, opts);
-            }
-            return true;
-        } else if constexpr (HasTypeSchema<U>) {
+        if constexpr (HasTypeSchema<U> && !HasDeltaValueCodec<U>) {
             // Speculative: write the nested body and roll back if nothing changed. Avoids a
             // separate deep equality pass per nesting level.
             const size_t mark = w.bitLength();
@@ -533,81 +586,159 @@ private:
                 w.writeBit(false);
             }
             return changed;
-        } else if constexpr (kIsStdVector<U> || kIsStdArray<U>) {
-            if (valueEquals(base, cur, opts)) {
-                w.writeBit(false);
-                return false;
-            }
-            w.writeBit(true);
-            bool canMask = cur.size() <= opts.maxPerElementMaskSize;
-            if constexpr (kIsStdVector<U>) {
-                canMask = canMask && base.size() == cur.size();
-            }
-            w.writeBit(canMask);
-            if (canMask) {
-                if constexpr (kIsStdVector<U>) {
-                    // Element count lets the receiver detect a baseline of a different size.
-                    putVarBits(w, static_cast<uint64_t>(cur.size()));
-                }
-                for (size_t i = 0; i < cur.size(); ++i) {
-                    (void)writeValueDelta(base[i], cur[i], w, opts, depth + 1, nullptr, err);
-                    if (!err.isOk()) return false;
-                }
-                return true;
-            }
-            err = writeBinaryBlobValue(cur, w, opts);
-            return true;
-        } else if constexpr (kIsMapLike<U>) {
-            if (valueEquals(base, cur, opts)) {
-                w.writeBit(false);
-                return false;
-            }
-            w.writeBit(true);
-            err = writeMapDiff(base, cur, w, opts);
-            return true;
         } else {
             if (valueEquals(base, cur, opts)) {
                 w.writeBit(false);
                 return false;
             }
             w.writeBit(true);
-            err = writeBinaryBlobValue(cur, w, opts);
+            writeChangedPayload(base, cur, w, opts, depth, info, err);
             return true;
         }
     }
 
+    // Payload of a value known to differ from `base`.
     template <typename U>
-    static Status writeMapDiff(const U& baseVal, const U& curVal, BitWriter& writer, const DeltaOptions& opts) {
+    static void writeChangedPayload(
+        const U& base,
+        const U& cur,
+        BitWriter& w,
+        const DeltaOptions& opts,
+        uint32_t depth,
+        const FieldInfo* info,
+        Status& err) {
+        if constexpr (HasDeltaValueCodec<U>) {
+            DeltaValueCodec<U>::write(cur, w);
+        } else if constexpr (kBitScalar<U>) {
+            if constexpr (kDeltaInt<U>) {
+                putIntDelta(w, base, cur);
+            } else {
+                putScalar(w, cur, info, opts);
+            }
+        } else if constexpr (kTextLike<U>) {
+            putTextEdit(w, base, cur);
+        } else if constexpr (kIsStdArray<U>) {
+            for (size_t i = 0; i < cur.size(); ++i) {
+                (void)writeValueDelta(base[i], cur[i], w, opts, depth + 1, nullptr, err);
+                if (!err.isOk()) return;
+            }
+        } else if constexpr (kIsStdVector<U>) {
+            using Elem = typename U::value_type;
+            const bool elementWise =
+                std::is_default_constructible_v<Elem> && cur.size() <= opts.maxPerElementMaskSize;
+            w.writeBit(elementWise);
+            if (!elementWise) {
+                err = writeBinaryBlobValue(cur, w, opts);
+                return;
+            }
+            if constexpr (std::is_default_constructible_v<Elem>) {
+                // [baseCount][count] then per element a delta against the baseline element (or
+                // against Elem{} for appended elements).
+                putVarBits(w, base.size());
+                putVarBits(w, cur.size());
+                const Elem fresh{};
+                for (size_t i = 0; i < cur.size(); ++i) {
+                    (void)writeValueDelta(i < base.size() ? base[i] : fresh, cur[i], w, opts, depth + 1, nullptr, err);
+                    if (!err.isOk()) return;
+                }
+            }
+        } else if constexpr (kIsStdOptional<U>) {
+            using Inner = typename U::value_type;
+            w.writeBit(cur.has_value());
+            if (cur.has_value()) {
+                const Inner fresh{};
+                (void)writeValueDelta(base.has_value() ? *base : fresh, *cur, w, opts, depth + 1, nullptr, err);
+            }
+        } else if constexpr (kIsStdVariant<U>) {
+            const bool sameAlt = base.index() == cur.index();
+            w.writeBit(sameAlt);
+            if (!sameAlt) {
+                putVarBits(w, cur.index());
+            }
+            writeVariantAlternative<0>(base, cur, sameAlt, w, opts, depth, err);
+        } else if constexpr (kPlainSmartPtr<U>) {
+            using Elem = typename U::element_type;
+            w.writeBit(cur != nullptr);
+            if (cur != nullptr) {
+                if (base != nullptr) {
+                    (void)writeValueDelta(*base, *cur, w, opts, depth + 1, nullptr, err);
+                } else {
+                    const Elem fresh{};
+                    (void)writeValueDelta(fresh, *cur, w, opts, depth + 1, nullptr, err);
+                }
+            }
+        } else if constexpr (kIsMapLike<U>) {
+            writeMapDiff(base, cur, w, opts, depth, err);
+        } else {
+            err = writeBinaryBlobValue(cur, w, opts);
+        }
+    }
+
+    template <size_t I, typename... Ts>
+    static void writeVariantAlternative(
+        const std::variant<Ts...>& base,
+        const std::variant<Ts...>& cur,
+        bool sameAlt,
+        BitWriter& w,
+        const DeltaOptions& opts,
+        uint32_t depth,
+        Status& err) {
+        if constexpr (I < sizeof...(Ts)) {
+            if (cur.index() != I) {
+                writeVariantAlternative<I + 1>(base, cur, sameAlt, w, opts, depth, err);
+                return;
+            }
+            using Alt = std::variant_alternative_t<I, std::variant<Ts...>>;
+            if constexpr (!std::is_same_v<Alt, std::monostate>) {
+                const Alt fresh{};
+                const Alt& from = sameAlt ? std::get<I>(base) : fresh;
+                (void)writeValueDelta(from, std::get<I>(cur), w, opts, depth + 1, nullptr, err);
+            }
+        }
+    }
+
+    // Map diff: [removedCount] removed keys, [upsertCount] then per entry: key, [existed:1],
+    // value delta against the baseline value (existed) or against a default value (added).
+    // Keys and new values are encoded as deltas against default-constructed values.
+    template <typename U>
+    static void writeMapDiff(
+        const U& baseVal,
+        const U& curVal,
+        BitWriter& w,
+        const DeltaOptions& opts,
+        uint32_t depth,
+        Status& err) {
         using KeyT = typename U::key_type;
-        // Deterministic map diff: removed keys + upserted (added/modified) entries.
-        std::vector<KeyT> removedKeys;
+        using ValT = typename U::mapped_type;
+        size_t removed = 0;
+        for (const auto& kv : baseVal) {
+            if (curVal.find(kv.first) == curVal.end()) ++removed;
+        }
+        putVarBits(w, removed);
+        const KeyT freshKey{};
         for (const auto* kv : sortedMapEntries(baseVal)) {
             if (curVal.find(kv->first) == curVal.end()) {
-                removedKeys.push_back(kv->first);
+                (void)writeValueDelta(freshKey, kv->first, w, opts, depth + 1, nullptr, err);
+                if (!err.isOk()) return;
             }
         }
-        std::vector<const typename U::value_type*> upserted;
+        size_t upserts = 0;
+        for (const auto& kv : curVal) {
+            auto it = baseVal.find(kv.first);
+            if (it == baseVal.end() || !valueEquals(it->second, kv.second, opts)) ++upserts;
+        }
+        putVarBits(w, upserts);
+        const ValT freshVal{};
         for (const auto* kv : sortedMapEntries(curVal)) {
             auto it = baseVal.find(kv->first);
-            if (it == baseVal.end() || !valueEquals(it->second, kv->second, opts)) {
-                upserted.push_back(kv);
-            }
+            const bool existed = it != baseVal.end();
+            if (existed && valueEquals(it->second, kv->second, opts)) continue;
+            (void)writeValueDelta(freshKey, kv->first, w, opts, depth + 1, nullptr, err);
+            if (!err.isOk()) return;
+            w.writeBit(existed);
+            (void)writeValueDelta(existed ? it->second : freshVal, kv->second, w, opts, depth + 1, nullptr, err);
+            if (!err.isOk()) return;
         }
-        Status st = writer.writeVarUIntAligned(static_cast<uint64_t>(removedKeys.size()));
-        if (!st) return st;
-        for (const auto& rk : removedKeys) {
-            st = writeBinaryBlobValue(rk, writer, opts);
-            if (!st) return st;
-        }
-        st = writer.writeVarUIntAligned(static_cast<uint64_t>(upserted.size()));
-        if (!st) return st;
-        for (const auto* kv : upserted) {
-            st = writeBinaryBlobValue(kv->first, writer, opts);
-            if (!st) return st;
-            st = writeBinaryBlobValue(kv->second, writer, opts);
-            if (!st) return st;
-        }
-        return Status::ok();
     }
 
     template <typename T>
@@ -656,6 +787,66 @@ private:
     }
 
     // ---- apply -------------------------------------------------------------------------------
+    [[nodiscard]] static Status incompatible(const char* what) {
+        return Status::error(ErrorCode::DeltaIncompatible, what);
+    }
+
+    template <typename Text>
+    static void applyTextEdit(Text& target, BitReader& r, const DeltaOptions& opts, Status& err) {
+        bool edit = false;
+        if (!r.tryReadBit(edit)) {
+            err = eof();
+            return;
+        }
+        uint64_t baseLen = 0, prefix = 0, suffix = 0, middle = 0;
+        if (edit) {
+            if (!getVarBits(r, baseLen) || !getVarBits(r, prefix) || !getVarBits(r, suffix) || !getVarBits(r, middle)) {
+                err = eof();
+                return;
+            }
+        } else {
+            // Full replacement: nothing is kept from the baseline.
+            if (!getVarBits(r, middle)) {
+                err = eof();
+                return;
+            }
+            baseLen = static_cast<uint64_t>(target.size());
+        }
+        if (baseLen != static_cast<uint64_t>(target.size())) {
+            err = incompatible("String delta does not match the target's length (baseline mismatch)");
+            return;
+        }
+        if (prefix > baseLen || suffix > baseLen - prefix) {
+            err = Status::error(ErrorCode::InvalidFormat, "Invalid string delta prefix/suffix");
+            return;
+        }
+        if (middle > opts.limits.maxStringBytes || middle > r.bitsRemaining() / 8U) {
+            err = Status::error(ErrorCode::LimitExceeded, "String delta exceeds limits or remaining data");
+            return;
+        }
+        const uint64_t newLen = prefix + suffix + middle;
+        if (newLen > baseLen) {
+            Status st = r.budget().tryReserve(newLen - baseLen);
+            if (!st) {
+                err = std::move(st);
+                return;
+            }
+        }
+        Text result;
+        result.reserve(static_cast<size_t>(newLen));
+        result.insert(result.end(), target.begin(), target.begin() + static_cast<std::ptrdiff_t>(prefix));
+        for (uint64_t i = 0; i < middle; ++i) {
+            uint64_t byte = 0;
+            if (!r.tryReadBits(8, byte)) {
+                err = eof();
+                return;
+            }
+            result.push_back(static_cast<typename Text::value_type>(static_cast<uint8_t>(byte)));
+        }
+        result.insert(result.end(), target.end() - static_cast<std::ptrdiff_t>(suffix), target.end());
+        target = std::move(result);
+    }
+
     // Reads [changed:1][payload?] for one value.
     template <typename U>
     static void applyValueDelta(
@@ -691,34 +882,9 @@ private:
             }
         } else if constexpr (HasTypeSchema<U>) {
             applyStructBody(target, r, opts, depth + 1, err);
-        } else if constexpr (kIsStdVector<U> || kIsStdArray<U>) {
-            bool masked = false;
-            if (!r.tryReadBit(masked)) {
-                err = eof();
-                return;
-            }
-            if (!masked) {
-                err = readBinaryBlobValue(target, r, opts, depth);
-                return;
-            }
-            if constexpr (kIsStdVector<U>) {
-                uint64_t count = 0;
-                if (!getVarBits(r, count)) {
-                    err = eof();
-                    return;
-                }
-                if (count > opts.maxPerElementMaskSize || count != static_cast<uint64_t>(target.size())) {
-                    err = Status::error(
-                        ErrorCode::DeltaIncompatible,
-                        "Masked sequence delta does not match the target's element count (baseline mismatch)");
-                    return;
-                }
-            } else {
-                if (target.size() > opts.maxPerElementMaskSize) {
-                    err = Status::error(ErrorCode::DeltaIncompatible, "Masked array delta exceeds maxPerElementMaskSize");
-                    return;
-                }
-            }
+        } else if constexpr (kTextLike<U>) {
+            applyTextEdit(target, r, opts, err);
+        } else if constexpr (kIsStdArray<U>) {
             for (size_t i = 0; i < target.size(); ++i) {
                 applyValueDelta(target[i], r, opts, depth + 1, nullptr, err);
                 if (!err.isOk()) {
@@ -726,51 +892,204 @@ private:
                     return;
                 }
             }
+        } else if constexpr (kIsStdVector<U>) {
+            using Elem = typename U::value_type;
+            bool elementWise = false;
+            if (!r.tryReadBit(elementWise)) {
+                err = eof();
+                return;
+            }
+            if (!elementWise) {
+                err = readBinaryBlobValue(target, r, opts, depth);
+                return;
+            }
+            if constexpr (!std::is_default_constructible_v<Elem>) {
+                err = Status::error(ErrorCode::InvalidFormat, "Element-wise delta for a non default-constructible element");
+            } else {
+                uint64_t baseCount = 0, count = 0;
+                if (!getVarBits(r, baseCount) || !getVarBits(r, count)) {
+                    err = eof();
+                    return;
+                }
+                if (baseCount != static_cast<uint64_t>(target.size())) {
+                    err = incompatible("Sequence delta does not match the target's element count (baseline mismatch)");
+                    return;
+                }
+                // Every element costs at least one bit.
+                if (count > opts.maxPerElementMaskSize || count > opts.limits.maxSequenceElements ||
+                    count > r.bitsRemaining()) {
+                    err = Status::error(ErrorCode::LimitExceeded, "Sequence delta element count exceeds limits");
+                    return;
+                }
+                if (count > baseCount) {
+                    uint64_t grow = 0;
+                    if (!AllocationBudget::multiplyChecked(count - baseCount, sizeof(Elem), grow)) {
+                        err = Status::error(ErrorCode::LimitExceeded, "Sequence delta allocation overflow");
+                        return;
+                    }
+                    Status st = r.budget().tryReserve(grow);
+                    if (!st) {
+                        err = std::move(st);
+                        return;
+                    }
+                }
+                target.resize(static_cast<size_t>(count));
+                for (size_t i = 0; i < target.size(); ++i) {
+                    applyValueDelta(target[i], r, opts, depth + 1, nullptr, err);
+                    if (!err.isOk()) {
+                        prependStatusPathIndex(err, i);
+                        return;
+                    }
+                }
+            }
+        } else if constexpr (kIsStdOptional<U>) {
+            bool engaged = false;
+            if (!r.tryReadBit(engaged)) {
+                err = eof();
+                return;
+            }
+            if (!engaged) {
+                target.reset();
+                return;
+            }
+            if (!target.has_value()) {
+                target.emplace();
+            }
+            applyValueDelta(*target, r, opts, depth + 1, nullptr, err);
+        } else if constexpr (kIsStdVariant<U>) {
+            bool sameAlt = false;
+            if (!r.tryReadBit(sameAlt)) {
+                err = eof();
+                return;
+            }
+            uint64_t index = target.index();
+            if (!sameAlt) {
+                if (!getVarBits(r, index)) {
+                    err = eof();
+                    return;
+                }
+                if (index >= std::variant_size_v<U>) {
+                    err = Status::error(ErrorCode::InvalidFormat, "Variant delta alternative index out of range");
+                    return;
+                }
+            }
+            applyVariantAlternative<0>(target, static_cast<size_t>(index), sameAlt, r, opts, depth, err);
+        } else if constexpr (kPlainSmartPtr<U>) {
+            using Elem = typename U::element_type;
+            bool present = false;
+            if (!r.tryReadBit(present)) {
+                err = eof();
+                return;
+            }
+            if (!present) {
+                target.reset();
+                return;
+            }
+            if (target == nullptr) {
+                if constexpr (kIsStdUniquePtr<U>) {
+                    target = std::make_unique<Elem>();
+                } else {
+                    target = std::make_shared<Elem>();
+                }
+            }
+            applyValueDelta(*target, r, opts, depth + 1, nullptr, err);
         } else if constexpr (kIsMapLike<U>) {
-            err = applyMapDiff(target, r, opts, depth);
+            applyMapDiff(target, r, opts, depth, err);
         } else {
             err = readBinaryBlobValue(target, r, opts, depth);
         }
     }
 
+    template <size_t I, typename... Ts>
+    static void applyVariantAlternative(
+        std::variant<Ts...>& target,
+        size_t index,
+        bool sameAlt,
+        BitReader& r,
+        const DeltaOptions& opts,
+        uint32_t depth,
+        Status& err) {
+        if constexpr (I < sizeof...(Ts)) {
+            if (index != I) {
+                applyVariantAlternative<I + 1>(target, index, sameAlt, r, opts, depth, err);
+                return;
+            }
+            using Alt = std::variant_alternative_t<I, std::variant<Ts...>>;
+            if (!sameAlt) {
+                target.template emplace<I>();
+            }
+            if constexpr (!std::is_same_v<Alt, std::monostate>) {
+                applyValueDelta(std::get<I>(target), r, opts, depth + 1, nullptr, err);
+            }
+        }
+    }
+
     template <typename U>
-    static Status applyMapDiff(U& targetVal, BitReader& reader, const DeltaOptions& opts, uint32_t depth) {
+    static void applyMapDiff(U& targetVal, BitReader& r, const DeltaOptions& opts, uint32_t depth, Status& err) {
         using KeyT = typename U::key_type;
         using ValT = typename U::mapped_type;
-        uint64_t removedCount = 0;
-        Status st = reader.readVarUIntAligned(removedCount);
-        if (!st) return st;
-        if (removedCount > opts.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "Delta map removedCount exceeds limit");
+        uint64_t removed = 0;
+        if (!getVarBits(r, removed)) {
+            err = eof();
+            return;
         }
-        for (uint64_t i = 0; i < removedCount; ++i) {
-            KeyT rk{};
-            st = readBinaryBlobValue(rk, reader, opts, depth + 1);
-            if (!st) return st;
-            targetVal.erase(rk);
+        if (removed > opts.limits.maxSequenceElements || removed > r.bitsRemaining()) {
+            err = Status::error(ErrorCode::LimitExceeded, "Delta map removal count exceeds limits");
+            return;
         }
-        uint64_t upsertedCount = 0;
-        st = reader.readVarUIntAligned(upsertedCount);
-        if (!st) return st;
-        if (upsertedCount > opts.limits.maxSequenceElements) {
-            return Status::error(ErrorCode::LimitExceeded, "Delta map upsertedCount exceeds limit");
-        }
-        uint64_t mapReserve = 0;
-        if (!AllocationBudget::multiplyChecked(upsertedCount, sizeof(KeyT) + sizeof(ValT), mapReserve)) {
-            return Status::error(ErrorCode::LimitExceeded, "Delta map allocation overflow");
-        }
-        st = reader.budget().tryReserve(mapReserve);
-        if (!st) return st;
-        for (uint64_t i = 0; i < upsertedCount; ++i) {
+        for (uint64_t i = 0; i < removed; ++i) {
             KeyT k{};
-            ValT v{};
-            st = readBinaryBlobValue(k, reader, opts, depth + 1);
-            if (!st) return st;
-            st = readBinaryBlobValue(v, reader, opts, depth + 1);
-            if (!st) return st;
-            targetVal.insert_or_assign(std::move(k), std::move(v));
+            applyValueDelta(k, r, opts, depth + 1, nullptr, err);
+            if (!err.isOk()) return;
+            if (targetVal.erase(k) == 0) {
+                err = incompatible("Delta map removes a key missing from the target (baseline mismatch)");
+                return;
+            }
         }
-        return Status::ok();
+        uint64_t upserts = 0;
+        if (!getVarBits(r, upserts)) {
+            err = eof();
+            return;
+        }
+        if (upserts > opts.limits.maxSequenceElements || upserts > r.bitsRemaining() / 2U) {
+            err = Status::error(ErrorCode::LimitExceeded, "Delta map upsert count exceeds limits");
+            return;
+        }
+        uint64_t reserve = 0;
+        if (!AllocationBudget::multiplyChecked(upserts, sizeof(KeyT) + sizeof(ValT), reserve)) {
+            err = Status::error(ErrorCode::LimitExceeded, "Delta map allocation overflow");
+            return;
+        }
+        Status st = r.budget().tryReserve(reserve);
+        if (!st) {
+            err = std::move(st);
+            return;
+        }
+        for (uint64_t i = 0; i < upserts; ++i) {
+            KeyT k{};
+            applyValueDelta(k, r, opts, depth + 1, nullptr, err);
+            if (!err.isOk()) return;
+            bool existed = false;
+            if (!r.tryReadBit(existed)) {
+                err = eof();
+                return;
+            }
+            auto it = targetVal.find(k);
+            if (existed != (it != targetVal.end())) {
+                err = incompatible("Delta map entry does not match the target (baseline mismatch)");
+                return;
+            }
+            if (existed) {
+                applyValueDelta(it->second, r, opts, depth + 1, nullptr, err);
+            } else {
+                ValT v{};
+                applyValueDelta(v, r, opts, depth + 1, nullptr, err);
+                if (err.isOk()) {
+                    targetVal.emplace(std::move(k), std::move(v));
+                }
+            }
+            if (!err.isOk()) return;
+        }
     }
 
     template <typename T>

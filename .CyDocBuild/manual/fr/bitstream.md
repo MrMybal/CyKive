@@ -5,7 +5,7 @@ description: Compacter des valeurs bornées et transmettre les changements par r
 section: Manuel
 parent: overview
 order: 50
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Compacter une valeur {#packing}
@@ -38,13 +38,15 @@ Gardez la même base et le même schéma des deux côtés. Un delta commence par
 
 - `bool` occupe 1 bit.
 - Les entiers de 8 et 16 bits occupent 8 et 16 bits.
-- Les entiers de 32 et 64 bits sont des varints compactés au bit près, en zigzag pour les entiers signés.
+- Les entiers de 32 et 64 bits envoient le varint zigzag de leur écart avec la valeur de base : un petit pas coûte 8 bits.
 - `float` occupe 32 bits et `double` 64 bits, sans perte.
 - Les structures imbriquées sont encodées champ par champ.
-- Les petites séquences envoient un masque des éléments modifiés avec leur nombre d'éléments. Un récepteur dont la base a une autre taille obtient `DeltaIncompatible`.
-- Les chaînes, maps, variants et pointeurs sont envoyés sous forme de blocs de valeur CyKive alignés sur l'octet ; les maps sous forme de suppressions et d'insertions.
+- Les chaînes et buffers d'octets envoient une édition : le préfixe et le suffixe communs sont repris de la base, seule la partie centrale modifiée est envoyée. Un remplacement complet est envoyé à la place s'il est plus court.
+- Les séquences envoient les nombres d'éléments de la base et de la nouvelle valeur, puis un delta par élément. Les éléments ajoutés sont des deltas par rapport à une valeur par défaut. Les séquences de plus de `maxPerElementMaskSize` (256) éléments sont envoyées en entier.
+- Les maps envoient les clés supprimées, puis chaque entrée ajoutée ou modifiée, avec un delta de sa valeur si elle existait déjà.
+- `std::optional`, `std::variant` et les `std::unique_ptr`/`std::shared_ptr` non polymorphes envoient un bit de présence ou l'alternative, puis un delta de la valeur contenue. Les pointeurs polymorphes sont envoyés sous forme de blocs de valeur CyKive.
 
-Un objet inchangé coûte 5 octets, en-tête compris. `applyDeltaBytes` rejette les données qui suivent le delta. Les deltas ne sont pas compatibles avec le format à en-tête de 12 octets des versions précédentes.
+Un récepteur dont la base diffère par la longueur d'une chaîne, le nombre d'éléments ou les clés d'une map obtient `DeltaIncompatible` plutôt que des données fausses. Un objet inchangé coûte 5 octets, en-tête compris. `applyDeltaBytes` rejette les données qui suivent le delta. Les deltas ne sont pas compatibles avec ceux des versions précédentes. Les champs sans copie `std::string_view`/`std::span` ne peuvent pas être encodés en delta (`InvalidArgument`).
 
 Pour les snapshots réseau, envoyez un en-tête par paquet et un corps par entité. Une entité inchangée ne coûte alors qu'un bit :
 
@@ -63,11 +65,13 @@ Ce mécanisme peut servir aux surcharges de prefabs, aux entrées d'annulation e
 
 ## Snapshots réseau {#snapshots}
 
-L'en-tête `cykive/net/SnapshotHistory.h`, entièrement inline, construit un protocole de snapshots relatifs à une base au-dessus de l'API des deltas. `SnapshotHistory<T>` est un tampon circulaire de capacité fixe (64 entrées par défaut) qui contient des snapshots `(tick, std::vector<T>)`. Lorsqu'il est plein, `push` évince le snapshot le plus ancien. Les ticks doivent être strictement croissants : sinon, `push` renvoie `InvalidArgument`. Côté serveur, `acknowledge(clientId, tick)` enregistre le tick le plus récent reçu par un client. `baselineTick(clientId)` renvoie ce tick tant que l'historique le contient encore, et `std::nullopt` une fois qu'il a été évincé.
+L'en-tête `cykive/net/SnapshotHistory.h`, entièrement inline, construit un protocole de snapshots relatifs à une base au-dessus de l'API des deltas. Un snapshot est un `cykive::net::Snapshot<T>`, c'est-à-dire un `std::vector<SnapshotEntity<T>>` dont chaque entrée associe un identifiant d'entité stable `id` (`uint32_t`) à son état `state`. Les identifiants doivent être strictement croissants ; `hasAscendingIds` le vérifie et `findEntity(snapshot, id)` recherche une entité. `SnapshotHistory<T>` est un tampon circulaire de capacité fixe (64 entrées par défaut) qui contient des couples `(tick, Snapshot<T>)`. Lorsqu'il est plein, `push` évince le snapshot le plus ancien. `push` renvoie `InvalidArgument` pour un tick qui n'est pas plus récent que le dernier, ou pour des identifiants non triés. Côté serveur, `acknowledge(clientId, tick)` enregistre le tick le plus récent reçu par un client. `baselineTick(clientId)` renvoie ce tick tant que l'historique le contient encore, et `std::nullopt` une fois qu'il a été évincé.
 
 ```cpp
+cykive::net::Snapshot<Entity> world;                  // {id, state}, trié par id
+world.push_back({playerId, player});
 cykive::net::SnapshotHistory<Entity> server(64);
-auto st = server.push(tick, world);                   // world : std::vector<Entity>
+auto st = server.push(tick, world);
 if (!st) return 1;
 packet.reset();                                       // BitWriter réutilisé
 st = cykive::net::encodeSnapshotForClient(server, clientId, tick, world, packet);
@@ -80,8 +84,8 @@ st = cykive::net::decodeSnapshotBytes(packet.buffer(), client, {}, &info);
 if (st) sendAck(info.tick);                           // client.latest() vaut maintenant l'état du serveur
 ```
 
-Un paquet contient un bit qui indique si une base est utilisée, le tick de cette base (32 bits) le cas échéant, le tick du snapshot (32 bits), le nombre d'entités (varint) et un unique en-tête de delta. Suit un `writeDeltaBody` par entité, si bien qu'une entité inchangée coûte un bit. Sans base, chaque entité est encodée comme un delta par rapport à un `T` construit par défaut, qui doit être identique des deux côtés. `encodeSnapshot(tick, current, baseline, baselineTick, writer)` en est la forme de bas niveau ; passez `nullptr` comme base pour forcer un snapshot complet. Avec un `BitWriter` réutilisé, l'encodage n'alloue pas. Seuls les champs que DeltaCodec envoie sous forme de blocs, comme les chaînes ou les maps, allouent encore lorsqu'ils changent.
+Les entités sont appariées par identifiant : l'apparition ou la disparition d'entités laisse donc le paquet sous forme de delta. Un paquet contient un bit qui indique si une base est utilisée, le tick de cette base (32 bits) le cas échéant, le tick du snapshot (32 bits) et un unique en-tête de delta. Viennent ensuite les entités supprimées, sous forme de positions dans la base codées par écarts, puis le nombre d'entités apparues. Suivent enfin toutes les entités courantes, dans l'ordre des identifiants. Une entité existante est un `writeDeltaBody` par rapport à l'entité de la base qui porte le même identifiant ; inchangée, elle coûte un bit, ou deux tant qu'il reste des entités apparues à intercaler. Une entité apparue porte son identifiant, sous forme d'écart avec l'identifiant précédent, et un delta par rapport à un `T` construit par défaut, qui doit être identique des deux côtés. Les nombres, écarts et identifiants utilisent un code gamma d'Elias : une plage d'identifiants contigus coûte un bit par identifiant. Sans base, toutes les entités sont apparues. `encodeSnapshot(tick, current, baseline, baselineTick, writer)` en est la forme de bas niveau ; passez `nullptr` comme base pour forcer un snapshot complet. Avec un `BitWriter` réutilisé, l'encodage n'alloue pas.
 
-Le décodeur cherche la base dans l'historique du récepteur, applique le paquet à une copie de cette base et range le résultat sous le nouveau tick. Il renvoie `DeltaIncompatible` lorsque la base est inconnue ou a été évincée, lorsque le nombre d'entités diffère de celui de la base, ou lorsque l'empreinte du type ne correspond pas. Un tick périmé ou dupliqué renvoie `InvalidArgument` ; ignorez ce paquet. En cas d'erreur, l'historique reste inchangé. `decodeSnapshotBytes` rejette aussi les données qui suivent le paquet. `decodeSnapshot(reader, history)` laisse ces données à l'appelant.
+Le décodeur cherche la base dans l'historique du récepteur. Il décode par affectation par copie dans un emplacement de réserve du tampon circulaire, puis publie cet emplacement sous le nouveau tick. Une fois que chaque emplacement a contenu un snapshot, le décodage d'un paquet dont l'ensemble d'entités n'a pas changé n'alloue pas. Seuls les champs que DeltaCodec envoie sous forme de blocs, comme les chaînes ou les maps, peuvent encore allouer lorsqu'ils changent. Le décodeur renvoie `DeltaIncompatible` lorsque la base est inconnue ou a été évincée, ou lorsque l'empreinte du type ne correspond pas. Un tick périmé ou dupliqué renvoie `InvalidArgument` ; ignorez ce paquet. Les nombres qui dépassent `ReadLimits`, les bits restants du paquet ou le budget d'allocation sont rejetés avant toute allocation. En cas d'erreur, l'historique reste inchangé. `decodeSnapshotBytes` rejette aussi les données qui suivent le paquet. `decodeSnapshot(reader, history)` laisse ces données à l'appelant.
 
-Les entités sont identifiées par leur indice dans le vecteur. Lorsque le nombre d'entités change, l'encodeur envoie automatiquement un snapshot complet. Si des entités sont insérées, supprimées ou réordonnées, envoyez un snapshot complet ou maintenez dans l'application une correspondance stable entre identifiant et indice. Utilisez la même capacité des deux côtés. Les ticks ne bouclent pas : réinitialisez les deux historiques avant le débordement du tick `uint32_t` (environ 2,2 ans à 60 Hz). Le transport, les accusés de réception, l'interpolation et la sécurité restent du ressort de l'application.
+Les ticks peuvent boucler : ils sont comparés selon l'arithmétique des numéros de série, où `a` est plus récent que `b` lorsque `int32_t(a - b) > 0` (`isTickNewer`). Tous les ticks utilisés doivent donc rester à moins de 2^31 ticks les uns des autres, soit environ 1,1 an à 60 Hz. L'historique abandonne les snapshots qui se retrouvent une demi-plage derrière son tick le plus récent. Un récepteur qui prend davantage de retard voit tous les paquets comme périmés et doit appeler `clear()`. Utilisez la même capacité des deux côtés. Le transport, les accusés de réception, l'interpolation et la sécurité restent du ressort de l'application.

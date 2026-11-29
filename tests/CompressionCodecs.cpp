@@ -176,6 +176,17 @@ void checkCodec(test::TestContext& ctx, const ICompressionCodec& codec, const ch
         auto r = BinaryReader::readDocument<CcSaveGame>(bad, ro);
         CYKIVE_CHECK(ctx, !r.isOk());
     }
+    // Same with the document checksum disabled: the codec's own content checksum (LZ4: XXH64
+    // prefix, Zstd: frame checksum) catches a corrupted last byte.
+    {
+        std::vector<uint8_t> bad = compressed.value();
+        bad.back() ^= 0x01U;
+        ReadOptions unchecked = ro;
+        unchecked.limits.verifyChecksum = false;
+        auto r = BinaryReader::readDocument<CcSaveGame>(bad, unchecked);
+        CYKIVE_CHECK_EQ(ctx, r.status().code, ErrorCode::CompressionError);
+        CYKIVE_CHECK(ctx, BinaryReader::readDocument<CcSaveGame>(compressed.value(), unchecked).isOk());
+    }
 
     // Allocation limit applies to the declared uncompressed size of the document.
     {
@@ -265,6 +276,199 @@ void checkCodec(test::TestContext& ctx, const ICompressionCodec& codec, const ch
     }
 }
 
+#if defined(CYKIVE_HAS_LZ4)
+// Offset (within an LZ42 codec payload) of the first literal byte of the block, or 0 if none.
+size_t firstLz4Literal(std::span<const uint8_t> payload) {
+    size_t p = Lz4CompressionCodec::kHashSize;
+    if (p >= payload.size()) return 0;
+    size_t litLen = payload[p] >> 4U;
+    ++p;
+    if (litLen == 15U) {
+        uint8_t b = 0;
+        do {
+            if (p >= payload.size()) return 0;
+            b = payload[p++];
+            litLen += b;
+        } while (b == 255U);
+    }
+    return (litLen > 0 && p < payload.size()) ? p : 0;
+}
+
+void checkLz4Integrity(test::TestContext& ctx) {
+    Lz4CompressionCodec lz4;
+    const ReadLimits limits{};
+
+    // Codec level: a flipped literal leaves the block well-formed (LZ4 itself decodes it to the
+    // declared size); only the XXH64 prefix detects it.
+    std::vector<uint8_t> in(4096);
+    for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<uint8_t>((i * 7U) % 61U);
+    std::vector<uint8_t> c;
+    CYKIVE_CHECK(ctx, lz4.compress(in, c).isOk());
+    CYKIVE_CHECK_EQ(ctx, loadLe64(c.data()), xxh64(in.data(), in.size(), 0ULL));
+    const size_t lit = firstLz4Literal(c);
+    CYKIVE_CHECK(ctx, lit != 0);
+    if (lit == 0) return;
+    std::vector<uint8_t> bad = c;
+    bad[lit] ^= 0x01U;
+    std::vector<uint8_t> raw(in.size());
+    const int rawDecoded = LZ4_decompress_safe(
+        reinterpret_cast<const char*>(bad.data() + Lz4CompressionCodec::kHashSize),
+        reinterpret_cast<char*>(raw.data()),
+        static_cast<int>(bad.size() - Lz4CompressionCodec::kHashSize),
+        static_cast<int>(raw.size()));
+    CYKIVE_CHECK_EQ(ctx, rawDecoded, static_cast<int>(in.size()));
+    CYKIVE_CHECK(ctx, raw != in);
+    std::vector<uint8_t> out;
+    CYKIVE_CHECK_EQ(ctx, lz4.decompress(bad, in.size(), out, limits).code, ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, out.empty());
+    // Corrupted hash prefix; payload without a block.
+    bad = c;
+    bad[0] ^= 0x80U;
+    CYKIVE_CHECK_EQ(ctx, lz4.decompress(bad, in.size(), out, limits).code, ErrorCode::CompressionError);
+    CYKIVE_CHECK_EQ(ctx, lz4.decompress(std::span<const uint8_t>(c.data(), 8), 0, out, limits).code,
+                    ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, lz4.decompress(c, in.size(), out, limits).isOk() && out == in);
+
+    // Document level, with the document checksum disabled.
+    WriteOptions wo;
+    wo.compression = &lz4;
+    auto doc = BinaryWriter::writeDocument(makeSave(), wo);
+    CYKIVE_CHECK(ctx, doc.isOk());
+    if (!doc) return;
+    std::span<const uint8_t> data;
+    uint64_t declared = 0;
+    CYKIVE_CHECK(ctx, splitCompressedDocument(doc.value(), data, declared));
+    const size_t docLit = firstLz4Literal(data);
+    CYKIVE_CHECK(ctx, docLit != 0);
+    if (docLit == 0) return;
+    std::vector<uint8_t> corrupted = doc.value();
+    corrupted[static_cast<size_t>(data.data() - doc.value().data()) + docLit] ^= 0x01U;
+    ReadOptions ro;
+    ro.compression = &lz4;
+    ro.limits.verifyChecksum = false;
+    auto r = BinaryReader::readDocument<CcSaveGame>(corrupted, ro);
+    CYKIVE_CHECK_EQ(ctx, r.status().code, ErrorCode::CompressionError);
+    ro.limits.verifyChecksum = true;
+    CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument<CcSaveGame>(corrupted, ro).status().code,
+                    ErrorCode::ChecksumMismatch);
+}
+#endif
+
+#if defined(CYKIVE_HAS_ZSTD)
+// RFC 8878 frame header size (magic + descriptor + window + dictionary id + content size).
+size_t zstdFrameHeaderSize(const std::vector<uint8_t>& f) {
+    if (f.size() < 5) return 0;
+    const uint8_t fhd = f[4];
+    const bool singleSegment = ((fhd >> 5U) & 1U) != 0;
+    static const size_t kDictIdSize[4] = {0, 1, 2, 4};
+    static const size_t kFcsSize[4] = {0, 2, 4, 8};
+    const size_t fcsFlag = static_cast<size_t>(fhd >> 6U);
+    const size_t fcs = (fcsFlag == 0 && singleSegment) ? 1U : kFcsSize[fcsFlag];
+    return 5U + (singleSegment ? 0U : 1U) + kDictIdSize[fhd & 3U] + fcs;
+}
+
+// Bytes after the 3-byte block header at `pos` (RLE blocks store one byte).
+size_t zstdBlockContentSize(const std::vector<uint8_t>& f, size_t pos) {
+    const uint32_t h = static_cast<uint32_t>(f[pos]) | (static_cast<uint32_t>(f[pos + 1]) << 8U) |
+                       (static_cast<uint32_t>(f[pos + 2]) << 16U);
+    const uint32_t type = (h >> 1U) & 3U;
+    return type == 1U ? 1U : static_cast<size_t>(h >> 3U);
+}
+
+void checkZstdIntegrity(test::TestContext& ctx) {
+    ZstdCompressionCodec zstd(1);
+    const ReadLimits limits{};
+
+    // Frames always carry a content checksum (descriptor bit 2).
+    std::vector<uint8_t> small(5000);
+    for (size_t i = 0; i < small.size(); ++i) small[i] = static_cast<uint8_t>((i * 13U) % 97U);
+    std::vector<uint8_t> c;
+    CYKIVE_CHECK(ctx, zstd.compress(small, c).isOk());
+    CYKIVE_CHECK(ctx, c.size() > 5 && (c[4] & 0x04U) != 0);
+    std::vector<uint8_t> out;
+    {
+        std::vector<uint8_t> bad = c;
+        bad.back() ^= 0x01U; // last byte of the checksum
+        CYKIVE_CHECK_EQ(ctx, zstd.decompress(bad, small.size(), out, limits).code, ErrorCode::CompressionError);
+        CYKIVE_CHECK(ctx, out.empty());
+    }
+    // A well-formed frame without checksum (plain ZSTD_compress) is rejected.
+    {
+        std::vector<uint8_t> plain(ZSTD_compressBound(small.size()));
+        const size_t n = ZSTD_compress(plain.data(), plain.size(), small.data(), small.size(), 1);
+        CYKIVE_CHECK(ctx, !ZSTD_isError(n));
+        plain.resize(n);
+        CYKIVE_CHECK_EQ(ctx, zstd.decompress(plain, small.size(), out, limits).code, ErrorCode::CompressionError);
+    }
+    // Skippable frame.
+    {
+        const std::vector<uint8_t> skippable{0x50U, 0x2AU, 0x4DU, 0x18U, 0U, 0U, 0U, 0U};
+        CYKIVE_CHECK_EQ(ctx, zstd.decompress(skippable, 0, out, limits).code, ErrorCode::CompressionError);
+    }
+
+    // A frame corrupted early fails without growing the output to its declared size. Each
+    // flip either fails with CompressionError and an empty output, or (if the flipped bit did
+    // not matter) decodes exactly the original bytes.
+    std::vector<uint8_t> big(16U * 1024U * 1024U);
+    uint32_t s = 99U;
+    std::vector<uint8_t> pattern(4096);
+    for (auto& b : pattern) {
+        s = s * 1103515245U + 12345U;
+        b = static_cast<uint8_t>(s >> 24U);
+    }
+    for (size_t i = 0; i < big.size(); ++i) {
+        big[i] = pattern[i % pattern.size()];
+        if (i % 1000U == 0U) big[i] = static_cast<uint8_t>(i >> 10U);
+    }
+    std::vector<uint8_t> frame;
+    CYKIVE_CHECK(ctx, zstd.compress(big, frame).isOk());
+    CYKIVE_CHECK(ctx, frame.size() < big.size() / 16U);
+    CYKIVE_CHECK(ctx, zstd.decompress(frame, big.size(), out, limits).isOk() && out == big);
+    size_t failures = 0;
+    size_t earlyFailures = 0;
+    bool consistent = true;
+    for (size_t k = 0; k < 24; ++k) {
+        std::vector<uint8_t> bad = frame;
+        bad[32U + k * 97U] ^= static_cast<uint8_t>(1U << (k % 8U));
+        std::vector<uint8_t> o;
+        Status st = zstd.decompress(bad, big.size(), o, limits);
+        if (st.isOk()) {
+            consistent = consistent && o == big;
+        } else {
+            ++failures;
+            consistent = consistent && st.code == ErrorCode::CompressionError && o.empty();
+            if (o.capacity() < big.size() / 8U) ++earlyFailures;
+        }
+    }
+    CYKIVE_CHECK(ctx, consistent);
+    CYKIVE_CHECK(ctx, failures >= 12U);
+
+    // Garbage content in the third block (headers intact, so the frame walk still succeeds):
+    // decoding fails there, after ~2 blocks of output instead of the 16 MiB declaration.
+    const size_t headerEnd = zstdFrameHeaderSize(frame);
+    size_t pos = headerEnd;
+    for (int blockIndex = 0; blockIndex < 2 && pos + 3 <= frame.size(); ++blockIndex) {
+        pos += 3U + zstdBlockContentSize(frame, pos);
+    }
+    CYKIVE_CHECK(ctx, headerEnd != 0 && pos + 3 <= frame.size());
+    if (headerEnd != 0 && pos + 3 <= frame.size()) {
+        const uint32_t blockHeader = static_cast<uint32_t>(frame[pos]) | (static_cast<uint32_t>(frame[pos + 1]) << 8U) |
+                                     (static_cast<uint32_t>(frame[pos + 2]) << 16U);
+        CYKIVE_CHECK_EQ(ctx, (blockHeader >> 1U) & 3U, 2U); // compressed block
+        const size_t contentSize = zstdBlockContentSize(frame, pos);
+        std::vector<uint8_t> bad = frame;
+        for (size_t i = 0; i < contentSize && pos + 3 + i < bad.size(); ++i) bad[pos + 3 + i] = 0;
+        std::vector<uint8_t> o;
+        Status st = zstd.decompress(bad, big.size(), o, limits);
+        std::cout << "  zstd garbage block 3: " << st.toString() << " output capacity=" << o.capacity() << "\n";
+        CYKIVE_CHECK_EQ(ctx, st.code, ErrorCode::CompressionError);
+        CYKIVE_CHECK(ctx, o.empty());
+        earlyFailures += o.capacity() < big.size() / 8U ? 1U : 0U;
+    }
+    CYKIVE_CHECK(ctx, earlyFailures >= 1U);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -273,7 +477,7 @@ int main() {
 #if defined(CYKIVE_HAS_LZ4)
     {
         ++codecs;
-        CYKIVE_CHECK_EQ(ctx, Lz4CompressionCodec::kCodecId, 0x4C5A3431U);
+        static_assert(Lz4CompressionCodec::kCodecId == 0x4C5A3432U, "LZ42");
         Lz4CompressionCodec lz4;
         checkCodec(ctx, lz4, "lz4 (default)");
         Lz4CompressionCodec lz4hc(9);
@@ -289,12 +493,14 @@ int main() {
         ReadOptions ro;
         ro.compression = &lz4;
         CYKIVE_CHECK(ctx, bytes.isOk() && BinaryReader::readDocument<CcSaveGame>(bytes.value(), ro).isOk());
+
+        checkLz4Integrity(ctx);
     }
 #endif
 #if defined(CYKIVE_HAS_ZSTD)
     {
         ++codecs;
-        CYKIVE_CHECK_EQ(ctx, ZstdCompressionCodec::kCodecId, 0x5A535431U);
+        static_assert(ZstdCompressionCodec::kCodecId == 0x5A535432U, "ZST2");
         ZstdCompressionCodec zstd;
         CYKIVE_CHECK_EQ(ctx, zstd.level(), 3);
         checkCodec(ctx, zstd, "zstd (default)");
@@ -312,6 +518,8 @@ int main() {
         c.push_back(0);
         std::vector<uint8_t> d;
         CYKIVE_CHECK_EQ(ctx, zstd.decompress(c, in.size(), d, ReadLimits{}).code, ErrorCode::CompressionError);
+
+        checkZstdIntegrity(ctx);
     }
 #endif
 #if defined(CYKIVE_HAS_LZ4) && defined(CYKIVE_HAS_ZSTD)

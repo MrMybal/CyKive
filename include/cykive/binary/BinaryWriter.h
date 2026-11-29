@@ -28,6 +28,14 @@
 #include "cykive/versioning/SchemaTable.h"
 #include "cykive/versioning/UnknownFields.h"
 
+#if defined(_MSC_VER)
+#define CYKIVE_WRITER_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define CYKIVE_WRITER_INLINE inline __attribute__((always_inline))
+#else
+#define CYKIVE_WRITER_INLINE inline
+#endif
+
 namespace cykive {
 
 // Concrete TypeId written in front of a non-polymorphic smart-pointer payload whose pointee has
@@ -49,6 +57,59 @@ class BinaryWriter {
 public:
     explicit BinaryWriter(WriteOptions options = {}) : options_(options) {}
 
+    // Copies/moves re-derive the cached storage pointer from their own buffer.
+    BinaryWriter(const BinaryWriter& other)
+        : options_(other.options_),
+          buf_(other.buf_),
+          len_(other.len_),
+          status_(other.status_),
+          fieldStack_(other.fieldStack_),
+          scratch_(other.scratch_),
+          depth_(other.depth_) {
+        syncStorage();
+    }
+
+    BinaryWriter(BinaryWriter&& other) noexcept
+        : options_(other.options_),
+          buf_(std::move(other.buf_)),
+          len_(other.len_),
+          status_(std::move(other.status_)),
+          fieldStack_(std::move(other.fieldStack_)),
+          scratch_(std::move(other.scratch_)),
+          depth_(other.depth_) {
+        syncStorage();
+        other.buf_.clear();
+        other.len_ = 0;
+        other.syncStorage();
+    }
+
+    BinaryWriter& operator=(const BinaryWriter& other) {
+        if (this != &other) {
+            BinaryWriter copy(other);
+            *this = std::move(copy);
+        }
+        return *this;
+    }
+
+    BinaryWriter& operator=(BinaryWriter&& other) noexcept {
+        if (this != &other) {
+            options_ = other.options_;
+            buf_ = std::move(other.buf_);
+            len_ = other.len_;
+            status_ = std::move(other.status_);
+            fieldStack_ = std::move(other.fieldStack_);
+            scratch_ = std::move(other.scratch_);
+            depth_ = other.depth_;
+            syncStorage();
+            other.buf_.clear();
+            other.len_ = 0;
+            other.syncStorage();
+        }
+        return *this;
+    }
+
+    ~BinaryWriter() = default;
+
     [[nodiscard]] const WriteOptions& options() const noexcept {
         return options_;
     }
@@ -64,13 +125,17 @@ public:
 
     [[nodiscard]] const std::vector<uint8_t>& buffer() const {
         buf_.resize(len_);
+        syncStorage();
         return buf_;
     }
 
     [[nodiscard]] std::vector<uint8_t> takeBuffer() {
         buf_.resize(len_);
         len_ = 0;
-        return std::move(buf_);
+        std::vector<uint8_t> out = std::move(buf_);
+        buf_.clear();
+        syncStorage();
+        return out;
     }
 
     // Number of bytes written so far.
@@ -88,6 +153,7 @@ public:
     void reserve(size_t bytes) {
         if (buf_.size() < bytes) {
             buf_.resize(bytes);
+            syncStorage();
         }
     }
 
@@ -100,28 +166,29 @@ public:
             const size_t needed = len_ + size;
             if (buf_.size() < needed) {
                 buf_.resize(needed + needed / 8 + 64);
+                syncStorage();
             }
         }
         std::memcpy(appendUninit(size), data, size);
     }
 
-    void writeU8(uint8_t v) {
+    CYKIVE_WRITER_INLINE void writeU8(uint8_t v) {
         putByte(v);
     }
 
-    void writeLe16(uint16_t v) {
+    CYKIVE_WRITER_INLINE void writeLe16(uint16_t v) {
         storeLe16(appendUninit(2), v);
     }
 
-    void writeLe32(uint32_t v) {
+    CYKIVE_WRITER_INLINE void writeLe32(uint32_t v) {
         storeLe32(appendUninit(4), v);
     }
 
-    void writeLe64(uint64_t v) {
+    CYKIVE_WRITER_INLINE void writeLe64(uint64_t v) {
         storeLe64(appendUninit(8), v);
     }
 
-    void writeVarUIntValue(uint64_t v) {
+    CYKIVE_WRITER_INLINE void writeVarUIntValue(uint64_t v) {
         if (v < 0x80ULL) {
             putByte(static_cast<uint8_t>(v));
             return;
@@ -131,7 +198,7 @@ public:
         std::memcpy(appendUninit(n), tmp, n);
     }
 
-    void writeVarSIntValue(int64_t v) {
+    CYKIVE_WRITER_INLINE void writeVarSIntValue(int64_t v) {
         writeVarUIntValue(zigzagEncode(v));
     }
 
@@ -174,6 +241,7 @@ public:
         if (buf_.size() < 256) {
             buf_.resize(256);
         }
+        syncStorage();
         if (fieldStack_.capacity() < 32) {
             fieldStack_.reserve(32);
         }
@@ -200,6 +268,7 @@ public:
             len_ = 0;
             buf_.clear();
             buf_.swap(out);
+            syncStorage();
             return status_;
         }
 
@@ -221,6 +290,7 @@ public:
                 len_ = 0;
                 buf_.clear();
                 buf_.swap(out);
+                syncStorage();
                 return cst;
             }
             flags |= HeaderFlags::CompressedBlocks;
@@ -244,6 +314,7 @@ public:
         buf_.resize(len_);
         len_ = 0;
         buf_.swap(out);
+        syncStorage();
         return Status::ok();
     }
 
@@ -277,27 +348,43 @@ private:
     // buf_ is used as raw storage: its size() is the physical capacity in use and len_ the
     // logical length, so appending never value-initializes byte by byte. buffer()/takeBuffer()
     // trim buf_ to len_.
-    void ensureCapacity(size_t needed) {
-        if (buf_.size() < needed) {
-            size_t grown = buf_.size() * 2;
-            if (grown < 256) grown = 256;
-            buf_.resize(grown > needed ? grown : needed);
+    // base_/cap_ cache buf_.data()/buf_.size() so the hot append path is a compare + store.
+    void syncStorage() const noexcept {
+        base_ = buf_.data();
+        cap_ = buf_.size();
+    }
+
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+    __attribute__((noinline))
+#endif
+    void grow(size_t needed) {
+        size_t grown = buf_.size() * 2;
+        if (grown < 256) grown = 256;
+        buf_.resize(grown > needed ? grown : needed);
+        syncStorage();
+    }
+
+    CYKIVE_WRITER_INLINE void ensureCapacity(size_t needed) {
+        if (needed > cap_) {
+            grow(needed);
         }
     }
 
     // Grows the logical length by `n` bytes and returns a pointer to the new tail.
-    uint8_t* appendUninit(size_t n) {
+    CYKIVE_WRITER_INLINE uint8_t* appendUninit(size_t n) {
         ensureCapacity(len_ + n);
-        uint8_t* p = buf_.data() + len_;
+        uint8_t* p = base_ + len_;
         len_ += n;
         return p;
     }
 
-    void putByte(uint8_t v) {
-        if (len_ == buf_.size()) {
-            ensureCapacity(len_ + 1);
+    CYKIVE_WRITER_INLINE void putByte(uint8_t v) {
+        if (len_ == cap_) {
+            grow(len_ + 1);
         }
-        buf_[len_++] = v;
+        base_[len_++] = v;
     }
 
     struct FieldRecord {
@@ -334,15 +421,15 @@ private:
     // Overwrites the 1-byte placeholder at `slot` with varuint(value), widening it if needed.
     void patchVarUInt(size_t slot, uint64_t value) {
         if (value < 0x80ULL) {
-            buf_[slot] = static_cast<uint8_t>(value);
+            base_[slot] = static_cast<uint8_t>(value);
             return;
         }
         uint8_t tmp[10];
         const size_t n = encodeVarUInt(tmp, value);
-        buf_[slot] = tmp[0];
+        base_[slot] = tmp[0];
         const size_t extra = n - 1;
         ensureCapacity(len_ + extra);
-        uint8_t* base = buf_.data();
+        uint8_t* base = base_;
         std::memmove(base + slot + 1 + extra, base + slot + 1, len_ - (slot + 1));
         std::memcpy(base + slot + 1, tmp + 1, extra);
         len_ += extra;
@@ -533,7 +620,7 @@ private:
         size_t dst = fieldsStart;
         for (auto it = first; it != last; ++it) {
             const size_t len = it->end - it->start;
-            std::memcpy(buf_.data() + dst, scratch_.data() + (it->start - fieldsStart), len);
+            std::memcpy(base_ + dst, scratch_.data() + (it->start - fieldsStart), len);
             dst += len;
         }
     }
@@ -548,14 +635,14 @@ private:
         }
 
         const size_t totalBytes = count * sizeof(Elem);
-        if constexpr (kIsLittleEndian && !std::is_floating_point_v<Elem>) {
+        if constexpr (kNativeLittleEndianFastPath && !std::is_floating_point_v<Elem>) {
             writeRawBytes(data, totalBytes);
-        } else if constexpr (kIsLittleEndian && std::is_floating_point_v<Elem>) {
+        } else if constexpr (kNativeLittleEndianFastPath && std::is_floating_point_v<Elem>) {
             const size_t oldSize = len_;
             writeRawBytes(data, totalBytes);
             if (options_.deterministic) {
                 // Canonicalize NaN payloads in place (single pass over the copied bytes).
-                uint8_t* dst = buf_.data() + oldSize;
+                uint8_t* dst = base_ + oldSize;
                 for (size_t i = 0; i < count; ++i) {
                     if (std::isnan(data[i])) {
                         if constexpr (std::is_same_v<Elem, float>) {
@@ -730,6 +817,8 @@ private:
 
     WriteOptions options_;
     mutable std::vector<uint8_t> buf_;
+    mutable uint8_t* base_ = nullptr;
+    mutable size_t cap_ = 0;
     size_t len_ = 0;
     Status status_ = Status::ok();
     std::vector<FieldRecord> fieldStack_;

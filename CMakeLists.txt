@@ -16,6 +16,7 @@ option(CYKIVE_BUILD_MEASUREMENTS "Build CyKive performance measurement suite" OF
 option(CYKIVE_BUILD_EXAMPLES "Build CyKive example programs" OFF)
 option(CYKIVE_BUILD_CLI "Build cykive_cli command-line tool" OFF)
 option(CYKIVE_SANITIZE_ADDRESS "Enable AddressSanitizer (and UBSan where supported)" OFF)
+option(CYKIVE_FORCE_PORTABLE_ENDIAN "Test-only: disable little-endian memcpy fast paths to exercise the big-endian code paths" OFF)
 # Optional compression codecs (external libraries; the core libraries never depend on them)
 option(CYKIVE_WITH_LZ4 "Build the optional CyKive::Lz4 codec target (requires liblz4)" OFF)
 option(CYKIVE_WITH_ZSTD "Build the optional CyKive::Zstd codec target (requires libzstd)" OFF)
@@ -45,6 +46,7 @@ function(cykive_apply_compiler_flags TARGET_NAME)
             /Zc:__cplusplus
             /utf-8
             /fp:precise
+            /bigobj
             /wd4100
         )
         if(CYKIVE_SANITIZE_ADDRESS)
@@ -79,6 +81,9 @@ add_library(cykive_core STATIC
 add_library(CyKive::Core ALIAS cykive_core)
 cykive_configure_simd_sources(cykive_core)
 cykive_apply_compiler_flags(cykive_core)
+if(CYKIVE_FORCE_PORTABLE_ENDIAN)
+    target_compile_definitions(cykive_core PUBLIC CYKIVE_FORCE_PORTABLE_ENDIAN=1)
+endif()
 target_include_directories(cykive_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

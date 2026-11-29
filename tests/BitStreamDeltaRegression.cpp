@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <variant>
+#include <optional>
+#include <memory>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -414,6 +417,152 @@ void testDeltaReviewRegressions(test::TestContext& ctx) {
     CYKIVE_CHECK_EQ(ctx, out.x, w1.x);
 }
 
+// ---- Bit-level deltas of strings, containers, optionals, variants and pointers -------------
+struct RichLeaf {
+    int32_t a = 0;
+    std::string s;
+};
+struct RichState {
+    std::string name;
+    std::vector<uint8_t> blob;
+    std::map<std::string, int32_t> stats;
+    std::optional<RichLeaf> buff;
+    std::variant<std::monostate, int32_t, RichLeaf> mode;
+    std::unique_ptr<RichLeaf> owned;
+    std::vector<RichLeaf> items;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<RichLeaf> {
+    static constexpr std::string_view kTypeName = "delta.RichLeaf";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("a", &RichLeaf::a);
+        s.template field<2>("s", &RichLeaf::s);
+    }
+};
+template <>
+struct TypeSchema<RichState> {
+    static constexpr std::string_view kTypeName = "delta.RichState";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("name", &RichState::name);
+        s.template field<2>("blob", &RichState::blob);
+        s.template field<3>("stats", &RichState::stats);
+        s.template field<4>("buff", &RichState::buff);
+        s.template field<5>("mode", &RichState::mode);
+        s.template field<6>("owned", &RichState::owned);
+        s.template field<7>("items", &RichState::items);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+RichState makeRich() {
+    RichState r;
+    r.name = "Player_Number_01_of_the_Blue_Team";
+    r.blob.assign(200, 7);
+    for (int i = 0; i < 20; ++i) r.stats["stat" + std::to_string(i)] = i * 10;
+    r.buff = RichLeaf{3, "haste"};
+    r.mode = RichLeaf{1, "patrol"};
+    r.owned = std::make_unique<RichLeaf>(RichLeaf{9, "sword"});
+    for (int i = 0; i < 10; ++i) r.items.push_back(RichLeaf{i, "item" + std::to_string(i)});
+    return r;
+}
+
+RichState cloneRich(const RichState& r) {
+    RichState c;
+    c.name = r.name;
+    c.blob = r.blob;
+    c.stats = r.stats;
+    c.buff = r.buff;
+    c.mode = r.mode;
+    if (r.owned) c.owned = std::make_unique<RichLeaf>(*r.owned);
+    c.items = r.items;
+    return c;
+}
+
+bool sameRich(const RichState& a, const RichState& b) {
+    return DeltaCodec::equals(a, b);
+}
+
+size_t deltaSize(const RichState& base, const RichState& next, test::TestContext& ctx) {
+    auto d = DeltaCodec::encodeDelta(base, next);
+    CYKIVE_CHECK(ctx, d.isOk());
+    RichState t = cloneRich(base);
+    CYKIVE_CHECK(ctx, DeltaCodec::applyDeltaBytes(t, d.value()).isOk());
+    CYKIVE_CHECK(ctx, sameRich(t, next));
+    return d.value().size();
+}
+
+void testBitLevelContainerDeltas(test::TestContext& ctx) {
+    const RichState base = makeRich();
+
+    RichState renamed = cloneRich(base); // one character edited in a 33-byte string
+    renamed.name[15] = '2';
+    CYKIVE_CHECK(ctx, deltaSize(base, renamed, ctx) <= 11);
+
+    RichState blobEdit = cloneRich(base); // 2 bytes changed inside a 200-byte buffer
+    blobEdit.blob[100] = 1;
+    blobEdit.blob[101] = 2;
+    CYKIVE_CHECK(ctx, deltaSize(base, blobEdit, ctx) <= 13);
+
+    RichState statEdit = cloneRich(base); // one map value out of 20
+    statEdit.stats["stat7"] += 5;
+    CYKIVE_CHECK(ctx, deltaSize(base, statEdit, ctx) <= 16);
+
+    RichState mapChurn = cloneRich(base); // removal + insertion
+    mapChurn.stats.erase("stat3");
+    mapChurn.stats["fresh"] = 42;
+    (void)deltaSize(base, mapChurn, ctx);
+
+    RichState variantEdit = cloneRich(base); // same alternative, nested field change
+    std::get<RichLeaf>(variantEdit.mode).a = 2;
+    CYKIVE_CHECK(ctx, deltaSize(base, variantEdit, ctx) <= 8);
+    RichState variantSwitch = cloneRich(base); // different alternative
+    variantSwitch.mode = int32_t{77};
+    (void)deltaSize(base, variantSwitch, ctx);
+    RichState variantNone = cloneRich(base);
+    variantNone.mode = std::monostate{};
+    (void)deltaSize(base, variantNone, ctx);
+
+    RichState ptrEdit = cloneRich(base); // pointee field change
+    ptrEdit.owned->a = 10;
+    CYKIVE_CHECK(ctx, deltaSize(base, ptrEdit, ctx) <= 8);
+    RichState ptrReset = cloneRich(base);
+    ptrReset.owned.reset();
+    (void)deltaSize(base, ptrReset, ctx);
+    (void)deltaSize(ptrReset, base, ctx); // null -> value
+
+    RichState optEdit = cloneRich(base);
+    optEdit.buff->s = "hasty";
+    CYKIVE_CHECK(ctx, deltaSize(base, optEdit, ctx) <= 12);
+    RichState optReset = cloneRich(base);
+    optReset.buff.reset();
+    (void)deltaSize(base, optReset, ctx);
+    (void)deltaSize(optReset, base, ctx);
+
+    RichState appended = cloneRich(base); // vector grows by one element
+    appended.items.push_back(RichLeaf{99, "new"});
+    CYKIVE_CHECK(ctx, deltaSize(base, appended, ctx) <= 16);
+    RichState shrunk = cloneRich(base);
+    shrunk.items.resize(4);
+    (void)deltaSize(base, shrunk, ctx);
+
+    // A receiver whose baseline differs gets DeltaIncompatible, not silently wrong data.
+    auto d = DeltaCodec::encodeDelta(base, renamed).value();
+    RichState other = cloneRich(base);
+    other.name = "short";
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(other, d).code, ErrorCode::DeltaIncompatible);
+    auto dm = DeltaCodec::encodeDelta(base, mapChurn).value();
+    RichState otherMap = cloneRich(base);
+    otherMap.stats.erase("stat3");
+    CYKIVE_CHECK_EQ(ctx, DeltaCodec::applyDeltaBytes(otherMap, dm).code, ErrorCode::DeltaIncompatible);
+}
+
 } // namespace
 
 int main() {
@@ -423,5 +572,6 @@ int main() {
     testChainedDeltasAndPrefabOverrides(ctx);
     testCompactNetcodeDeltas(ctx);
     testDeltaReviewRegressions(ctx);
+    testBitLevelContainerDeltas(ctx);
     return ctx.summary("BitStreamDeltaRegression");
 }
