@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -81,10 +83,22 @@ public:
         uint64_t expectedUncompressedSize,
         std::vector<uint8_t>& output,
         const ReadLimits& limits) const override {
-        if (expectedUncompressedSize > limits.maxTotalAllocationBytes) {
+        // The declared size is untrusted: validate it before reserving anything.
+        if (expectedUncompressedSize > limits.maxTotalAllocationBytes ||
+            expectedUncompressedSize > static_cast<uint64_t>((std::numeric_limits<size_t>::max)())) {
             return Status::error(
                 ErrorCode::AllocationLimitExceeded,
                 "Decompressed payload exceeds ReadLimits::maxTotalAllocationBytes");
+        }
+        // Best case for this codec is a 2-byte run token expanding to 128 bytes, so a valid stream
+        // can never decode to more than 64x its own size. Reject impossible declarations up front
+        // (a few input bytes must not be able to make us reserve maxTotalAllocationBytes).
+        uint64_t maxPossible = 0;
+        if (!AllocationBudget::multiplyChecked(static_cast<uint64_t>(input.size()), 64ULL, maxPossible) ||
+            expectedUncompressedSize > maxPossible) {
+            return Status::error(
+                ErrorCode::CompressionError,
+                "Declared RLE uncompressed size is impossible for the compressed input size");
         }
         output.clear();
         output.reserve(static_cast<size_t>(expectedUncompressedSize));
@@ -122,7 +136,9 @@ public:
             }
         }
 
-        if (output.size() != expectedUncompressedSize) {
+        // Every input byte has been consumed by the loop above (a token that would overrun the
+        // declared size, i.e. trailing garbage, is rejected inside it); sizes must match exactly.
+        if (i != input.size() || output.size() != expectedUncompressedSize) {
             return Status::error(
                 ErrorCode::CompressionError,
                 "RLE decompressed size mismatch");

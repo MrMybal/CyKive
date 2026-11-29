@@ -1,11 +1,13 @@
 #include "cykive/CyKive.h"
 #include "TestHarness.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -566,10 +568,93 @@ void testDeterministicMutationFuzzing(test::TestContext& ctx) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------
+// Audit regressions: RLE declared-size validation, Arena move semantics.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+void testRleDeclaredSizeValidation(test::TestContext& ctx) {
+    RleCompressionCodec codec;
+    ReadLimits limits;
+
+    // A 2-byte stream declaring 200 MiB: rejected before any reservation (max ratio is 64x).
+    const std::vector<uint8_t> tiny{0x81, 0x41};
+    std::vector<uint8_t> out;
+    Status st = codec.decompress(tiny, 200ULL * 1024ULL * 1024ULL, out, limits);
+    CYKIVE_CHECK(ctx, st.code == ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, out.capacity() < 1024);
+
+    // Above maxTotalAllocationBytes.
+    ReadLimits small;
+    small.maxTotalAllocationBytes = 16;
+    std::vector<uint8_t> runs(64, 0xFF);
+    st = codec.decompress(runs, 17, out, small);
+    CYKIVE_CHECK(ctx, st.code == ErrorCode::AllocationLimitExceeded);
+
+    // Exact sizes round-trip; trailing garbage and size mismatches are rejected.
+    const std::vector<uint8_t> raw{1, 1, 1, 1, 1, 2, 3, 4, 4, 4, 4};
+    std::vector<uint8_t> packed;
+    CYKIVE_CHECK(ctx, codec.compress(raw, packed).isOk());
+    CYKIVE_CHECK(ctx, codec.decompress(packed, raw.size(), out, limits).isOk() && out == raw);
+    std::vector<uint8_t> withGarbage = packed;
+    withGarbage.push_back(0x00);
+    withGarbage.push_back(0x7A);
+    CYKIVE_CHECK(ctx, codec.decompress(withGarbage, raw.size(), out, limits).code == ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, codec.decompress(packed, raw.size() + 1, out, limits).code == ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, codec.decompress(packed, raw.size() - 1, out, limits).code == ErrorCode::CompressionError);
+    CYKIVE_CHECK(ctx, codec.decompress({}, 0, out, limits).isOk() && out.empty());
+}
+
+void testArenaMoveSemantics(test::TestContext& ctx) {
+    // Fixed mode: the external buffer moves; the source no longer hands out pointers into it.
+    alignas(16) std::array<uint8_t, 256> buffer{};
+    Arena fixedA(buffer.data(), buffer.size());
+    void* p1 = fixedA.allocate(16, 8);
+    CYKIVE_CHECK(ctx, p1 != nullptr);
+    Arena fixedB(std::move(fixedA));
+    CYKIVE_CHECK_EQ(ctx, fixedB.bytesUsed(), size_t{16});
+    CYKIVE_CHECK_EQ(ctx, fixedB.bytesCapacity(), buffer.size());
+    void* p2 = fixedB.allocate(16, 8);
+    CYKIVE_CHECK(ctx, p2 != nullptr && p2 != p1);
+    CYKIVE_CHECK_EQ(ctx, fixedA.bytesCapacity(), size_t{0});
+    CYKIVE_CHECK_EQ(ctx, fixedA.bytesUsed(), size_t{0});
+    CYKIVE_CHECK(ctx, fixedA.isFixedMode());
+    CYKIVE_CHECK(ctx, fixedA.allocate(16, 8) == nullptr); // used to alias fixedB's buffer
+    fixedA.reset();                                        // must not disturb fixedB
+    CYKIVE_CHECK_EQ(ctx, fixedB.bytesUsed(), size_t{32});
+
+    // Move assignment.
+    alignas(16) std::array<uint8_t, 64> other{};
+    Arena fixedC(other.data(), other.size());
+    fixedC = std::move(fixedB);
+    CYKIVE_CHECK_EQ(ctx, fixedC.bytesCapacity(), buffer.size());
+    CYKIVE_CHECK(ctx, fixedB.allocate(1, 1) == nullptr);
+
+    // Growable mode: blocks move, source is left empty but usable.
+    Arena growA(128);
+    auto* value = growA.create<uint64_t>(0x1122334455667788ULL);
+    CYKIVE_CHECK(ctx, value != nullptr);
+    Arena growB(std::move(growA));
+    CYKIVE_CHECK(ctx, value != nullptr && *value == 0x1122334455667788ULL);
+    CYKIVE_CHECK_EQ(ctx, growB.heapAllocations(), size_t{1});
+    CYKIVE_CHECK_EQ(ctx, growA.heapAllocations(), size_t{0});
+    CYKIVE_CHECK_EQ(ctx, growA.bytesUsed(), size_t{0});
+    CYKIVE_CHECK_EQ(ctx, growA.bytesCapacity(), size_t{0});
+    CYKIVE_CHECK(ctx, growA.allocate(8) != nullptr);
+    CYKIVE_CHECK_EQ(ctx, growA.heapAllocations(), size_t{1});
+    growB = std::move(growA);
+    CYKIVE_CHECK_EQ(ctx, growB.heapAllocations(), size_t{1});
+    CYKIVE_CHECK_EQ(ctx, growA.heapAllocations(), size_t{0});
+}
+
+} // namespace
+
 int main() {
     cykive::test::TestContext ctx;
     testSystematicTruncations(ctx);
     testOomBombsAndMalformedInputs(ctx);
     testDeterministicMutationFuzzing(ctx);
+    testRleDeclaredSizeValidation(ctx);
+    testArenaMoveSemantics(ctx);
     return ctx.summary("SecurityFuzzRegression");
 }

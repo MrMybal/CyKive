@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -17,6 +18,29 @@
 #include "cykive/reflect/TypeRegistry.h"
 
 namespace cykive {
+
+// JSON encoding of nested optionals.
+//
+// A single-level std::optional<T> is written as `null` (disengaged) or as T's JSON (engaged); this
+// format is unchanged. For std::optional<X> where X itself can be written as `null` (X is a
+// std::optional or a smart pointer), "engaged outer holding an empty X" would also be `null` and
+// be lost on read. Only in that case the engaged outer value is wrapped as
+// `{"__some": <X json>}`, e.g. optional<optional<int>>{std::nullopt} -> {"__some": null}. The
+// wrapper is also used when X's JSON is itself a single-key "__some" object, which keeps the
+// encoding unambiguous; any other engaged value is written unwrapped exactly as before, so
+// previously written JSON reads back identically.
+inline constexpr std::string_view kJsonOptionalWrapperKey = "__some";
+
+namespace detail {
+template <typename T>
+inline constexpr bool kJsonNullable =
+    kIsStdOptional<std::remove_cvref_t<T>> || kIsSmartPtr<std::remove_cvref_t<T>>;
+
+[[nodiscard]] inline bool isJsonOptionalWrapper(const JsonValue& v) noexcept {
+    const auto* obj = v.asObject();
+    return obj != nullptr && obj->size() == 1 && obj->begin()->first == kJsonOptionalWrapperKey;
+}
+} // namespace detail
 
 struct JsonWriteOptions {
     bool pretty = true;
@@ -69,6 +93,12 @@ public:
             }
             return JsonValue(d);
         } else if constexpr (std::is_same_v<U, std::string>) {
+            if (!isValidUtf8(value)) {
+                return Status::error(
+                    ErrorCode::InvalidArgument,
+                    "std::string is not valid UTF-8 and cannot be written as JSON text",
+                    path_);
+            }
             return JsonValue(value);
         } else if constexpr (std::is_enum_v<U>) {
             if constexpr (HasEnumSchema<U>) {
@@ -105,6 +135,12 @@ public:
                 JsonObject obj;
                 for (const auto* kv : entries) {
                     FieldPathScope scope(path_, kv->first);
+                    if (!isValidUtf8(kv->first)) {
+                        return Status::error(
+                            ErrorCode::InvalidArgument,
+                            "Map key is not valid UTF-8 and cannot be written as JSON text",
+                            path_);
+                    }
                     auto valRes = writeValue(kv->second);
                     if (!valRes) return valRes.status();
                     obj.emplace(kv->first, std::move(valRes.value()));
@@ -129,7 +165,17 @@ public:
             if (!value.has_value()) {
                 return JsonValue(nullptr);
             }
-            return writeValue(*value);
+            auto innerRes = writeValue(*value);
+            if (!innerRes) return innerRes.status();
+            if constexpr (detail::kJsonNullable<typename U::value_type>) {
+                // Nested optional (or optional smart pointer): see kJsonOptionalWrapperKey.
+                if (innerRes.value().isNull() || detail::isJsonOptionalWrapper(innerRes.value())) {
+                    JsonObject wrapper;
+                    wrapper.emplace(std::string(kJsonOptionalWrapperKey), std::move(innerRes.value()));
+                    return JsonValue(std::move(wrapper));
+                }
+            }
+            return innerRes;
         } else if constexpr (kIsStdVariant<U>) {
             JsonObject obj;
             Status err = Status::ok();

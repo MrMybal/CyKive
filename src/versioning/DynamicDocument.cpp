@@ -119,6 +119,108 @@ std::string DynamicNode::formatShort() const {
 
 namespace {
 
+// A struct may contain each FieldId at most once (O(n log n), no per-struct 64K table).
+Status rejectDuplicateFieldIds(const std::vector<DynamicField>& fields) {
+    if (fields.size() < 2) {
+        return Status::ok();
+    }
+    std::vector<FieldId> ids;
+    ids.reserve(fields.size());
+    for (const auto& f : fields) {
+        ids.push_back(f.id);
+    }
+    std::sort(ids.begin(), ids.end());
+    if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) {
+        return Status::error(ErrorCode::InvalidFormat, "Duplicate FieldId in DynamicStruct");
+    }
+    return Status::ok();
+}
+
+// Checks that `node.payload` holds the alternative implied by `node.wireType` and that children
+// use the wire types their container declares. Without this, writeDynamicNode would either throw
+// std::bad_variant_access or emit a container header that contradicts its elements, producing a
+// file typed readers decode with the wrong layout.
+Status validateDynamicNodeShape(const DynamicNode& node) {
+    const auto mismatch = [] {
+        return Status::error(ErrorCode::InvalidFormat, "DynamicNode payload does not match its wire type");
+    };
+    const auto childMismatch = [](const char* what) {
+        return Status::error(
+            ErrorCode::InvalidFormat,
+            std::string("DynamicNode ") + what + " is missing or does not match the declared wire type");
+    };
+    if (!isValueKindCompatible(node.valueKindHint, node.wireType)) {
+        return Status::error(ErrorCode::InvalidFormat, "DynamicNode ValueKind hint is inconsistent with its wire type");
+    }
+    switch (node.wireType) {
+        case WireType::Null:
+            return Status::ok();
+        case WireType::VarIntUnsigned:
+            return std::holds_alternative<uint64_t>(node.payload) ? Status::ok() : mismatch();
+        case WireType::VarIntSigned:
+            return std::holds_alternative<int64_t>(node.payload) ? Status::ok() : mismatch();
+        case WireType::Fixed32:
+            return std::holds_alternative<float>(node.payload) ? Status::ok() : mismatch();
+        case WireType::Fixed64:
+            return std::holds_alternative<double>(node.payload) ? Status::ok() : mismatch();
+        case WireType::Bytes:
+            return std::holds_alternative<std::vector<uint8_t>>(node.payload) ? Status::ok() : mismatch();
+        case WireType::Struct: {
+            const auto* sd = std::get_if<DynamicStructData>(&node.payload);
+            if (sd == nullptr) return mismatch();
+            for (const auto& f : sd->fields) {
+                if (f.id == kInvalidFieldId || !f.value) return childMismatch("struct field");
+            }
+            return rejectDuplicateFieldIds(sd->fields);
+        }
+        case WireType::Sequence: {
+            const auto* seq = std::get_if<DynamicSequenceData>(&node.payload);
+            if (seq == nullptr) return mismatch();
+            for (const auto& e : seq->elements) {
+                if (!e || e->wireType != seq->elemWireType) return childMismatch("sequence element");
+            }
+            return Status::ok();
+        }
+        case WireType::BulkPodArray: {
+            const auto* bp = std::get_if<DynamicBulkPodData>(&node.payload);
+            if (bp == nullptr || !isValidBulkPodKind(static_cast<uint8_t>(bp->kind))) return mismatch();
+            uint64_t expected = 0;
+            if (!AllocationBudget::multiplyChecked(bp->count, bulkPodElementSize(bp->kind), expected) ||
+                expected != static_cast<uint64_t>(bp->rawLittleEndianBytes.size())) {
+                return Status::error(ErrorCode::InvalidFormat, "DynamicBulkPod byte length does not match count");
+            }
+            return Status::ok();
+        }
+        case WireType::Map: {
+            const auto* md = std::get_if<DynamicMapData>(&node.payload);
+            if (md == nullptr) return mismatch();
+            for (const auto& kv : md->entries) {
+                if (!kv.key || kv.key->wireType != md->keyWireType) return childMismatch("map key");
+                if (!kv.value || kv.value->wireType != md->valWireType) return childMismatch("map value");
+            }
+            return Status::ok();
+        }
+        case WireType::Optional: {
+            const auto* od = std::get_if<DynamicOptionalData>(&node.payload);
+            if (od == nullptr) return mismatch();
+            if (od->hasValue && (!od->value || od->value->wireType != od->innerWireType)) {
+                return childMismatch("optional value");
+            }
+            return Status::ok();
+        }
+        case WireType::Variant: {
+            const auto* vd = std::get_if<DynamicVariantData>(&node.payload);
+            if (vd == nullptr) return mismatch();
+            if (vd->concreteTypeId != kInvalidTypeId &&
+                (!vd->value || vd->value->wireType != vd->innerWireType)) {
+                return childMismatch("variant value");
+            }
+            return Status::ok();
+        }
+    }
+    return Status::error(ErrorCode::InvalidFormat, "Unsupported WireType in DynamicNode");
+}
+
 Result<std::shared_ptr<DynamicNode>> readDynamicNode(
     BinaryReader& reader,
     WireType wt,
@@ -130,7 +232,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
 
     auto node = std::make_shared<DynamicNode>();
     node->wireType = wt;
-    node->valueKindHint = kindHint;
+    // A schema hint that cannot describe this wire type (corrupt or mismatched embedded schema)
+    // is dropped rather than trusted: it only drives presentation (string vs bytes, bool).
+    node->valueKindHint = isValueKindCompatible(kindHint, wt) ? kindHint : ValueKind::Null;
 
     switch (wt) {
         case WireType::Null:
@@ -230,6 +334,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 if (!st) return st;
                 st = sub.readU8(rawWt);
                 if (!st) return st;
+                if (fid == kInvalidFieldId) {
+                    return Status::error(ErrorCode::InvalidFormat, "FieldId 0 is reserved in DynamicStruct");
+                }
                 if (!isValidWireType(rawWt)) {
                     return Status::error(ErrorCode::InvalidFormat, "Invalid WireType in DynamicStruct");
                 }
@@ -246,6 +353,11 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
 
                 sd.fields.push_back(DynamicField{fid, std::move(fieldName), childRes.value()});
             }
+            if (sub.remaining() != 0) {
+                return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in DynamicStruct body");
+            }
+            st = rejectDuplicateFieldIds(sd.fields);
+            if (!st) return st;
             reader.mergeSubBudget(sub);
             node->payload = std::move(sd);
             return node;
@@ -296,6 +408,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 auto elemRes = readDynamicNode(sub, elemWt, schema, kInvalidTypeId, ValueKind::Null);
                 if (!elemRes) return elemRes.status();
                 seq.elements.push_back(elemRes.value());
+            }
+            if (sub.remaining() != 0) {
+                return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in DynamicSequence body");
             }
             reader.mergeSubBudget(sub);
             node->payload = std::move(seq);
@@ -382,6 +497,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 if (!vRes) return vRes.status();
                 md.entries.push_back(DynamicMapEntry{kRes.value(), vRes.value()});
             }
+            if (sub.remaining() != 0) {
+                return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in DynamicMap body");
+            }
             reader.mergeSubBudget(sub);
             node->payload = std::move(md);
             return node;
@@ -447,6 +565,9 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
                 if (!innerRes) return innerRes.status();
                 vd.value = innerRes.value();
             }
+            if (sub.remaining() != 0) {
+                return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes in DynamicVariant body");
+            }
             reader.mergeSubBudget(sub);
             node->payload = std::move(vd);
             return node;
@@ -456,6 +577,8 @@ Result<std::shared_ptr<DynamicNode>> readDynamicNode(
 }
 
 Status writeDynamicNode(BinaryWriter& writer, const DynamicNode& node) {
+    Status shapeSt = validateDynamicNodeShape(node);
+    if (!shapeSt) return shapeSt;
     switch (node.wireType) {
         case WireType::Null:
             return Status::ok();
@@ -485,7 +608,9 @@ Status writeDynamicNode(BinaryWriter& writer, const DynamicNode& node) {
                 ordered.push_back(&f);
             }
             if (writer.options().deterministic) {
-                std::sort(ordered.begin(), ordered.end(), [](const DynamicField* a, const DynamicField* b) {
+                // Ids are unique (validated above); stable_sort keeps the result independent of the
+                // std::sort implementation anyway.
+                std::stable_sort(ordered.begin(), ordered.end(), [](const DynamicField* a, const DynamicField* b) {
                     return a->id < b->id;
                 });
             }
@@ -763,11 +888,9 @@ Result<DynamicDocument> DynamicDocument::readFromBytes(
         fileBytes.data() + kFileHeaderSize,
         static_cast<size_t>(doc.header.payloadSize));
 
-    if (hasFlag(doc.header.flags, HeaderFlags::HasChecksum) && opts.limits.verifyChecksum) {
-        const uint64_t actual = xxh64(rawPayload.data(), rawPayload.size(), 0ULL);
-        if (actual != doc.header.checksumXxh64) {
-            return Status::error(ErrorCode::ChecksumMismatch, "XXH64 checksum mismatch");
-        }
+    Status checksumSt = BinaryReader::verifyPayloadChecksum(doc.header, rawPayload, opts.limits);
+    if (!checksumSt) {
+        return checksumSt;
     }
 
     std::vector<uint8_t> decompressedStorage;
@@ -809,6 +932,9 @@ Result<DynamicDocument> DynamicDocument::readFromBytes(
     auto rootRes = readDynamicNode(
         reader, WireType::Struct, doc.schema, doc.header.rootTypeId, ValueKind::Struct);
     if (!rootRes) return rootRes.status();
+    if (reader.remaining() != 0) {
+        return Status::error(ErrorCode::InvalidFormat, "Trailing unconsumed bytes after root Struct");
+    }
     doc.root = rootRes.value();
     return doc;
 }

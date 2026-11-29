@@ -330,9 +330,16 @@ public:
                 out.reset();
                 return Status::ok();
             }
+            // Nested optional wrapper {"__some": X} (see kJsonOptionalWrapperKey in JsonWriter.h).
+            const JsonValue* innerVal = &val;
+            if constexpr (detail::kJsonNullable<typename U::value_type>) {
+                if (detail::isJsonOptionalWrapper(val)) {
+                    innerVal = &val.asObject()->begin()->second;
+                }
+            }
             ++depth_;
             typename U::value_type inner{};
-            Status st = readValue(val, inner);
+            Status st = readValue(*innerVal, inner);
             --depth_;
             if (!st) return st;
             out.emplace(std::move(inner));
@@ -375,10 +382,9 @@ public:
         SchemaVersion fileVersion = TypeSchema<T>::kVersion;
         if (auto it = obj->find("__version"); it != obj->end()) {
             auto verRes = it->second.toUInt64();
-            if (!verRes) {
+            if (!verRes || !checkedNarrowUnsigned<SchemaVersion>(verRes.value(), fileVersion)) {
                 return Status::error(ErrorCode::InvalidFormat, "Invalid __version in JSON", path_);
             }
-            fileVersion = static_cast<SchemaVersion>(verRes.value());
         }
 
         if (options_.migrations != nullptr && fileVersion != TypeSchema<T>::kVersion) {
@@ -398,6 +404,14 @@ public:
         const auto* obj = val.asObject();
         if (obj == nullptr) {
             return Status::error(ErrorCode::TypeMismatch, "Expected JSON object for struct", path_);
+        }
+        // maxStructFields applies to struct objects only (not to string-keyed maps).
+        // The reserved metadata keys written by JsonWriter do not count as fields.
+        size_t memberCount = obj->size();
+        if (obj->find("__type") != obj->end()) --memberCount;
+        if (obj->find("__version") != obj->end()) --memberCount;
+        if (memberCount > options_.limits.maxStructFields) {
+            return Status::error(ErrorCode::LimitExceeded, "JSON struct object exceeds maxStructFields", path_);
         }
         ++depth_;
         Status visitErr = Status::ok();

@@ -185,6 +185,30 @@ struct Status {
     }
 };
 
+// Lazy error-path helpers: hot paths do not maintain a FieldPath; instead each enclosing field
+// or index prepends its segment to Status::path while an error unwinds. The resulting string
+// matches FieldPath::format() ("a.b[3].c").
+inline void prependStatusPathField(Status& st, std::string_view name) {
+    std::string& p = st.path;
+    if (p.empty()) {
+        p.assign(name);
+    } else if (p.front() == '[') {
+        p.insert(0, name);
+    } else {
+        p.insert(0, 1, '.');
+        p.insert(0, name);
+    }
+}
+
+inline void prependStatusPathIndex(Status& st, size_t index) {
+    std::string seg = "[" + std::to_string(index) + "]";
+    std::string& p = st.path;
+    if (!p.empty() && p.front() != '[') {
+        seg.push_back('.');
+    }
+    p.insert(0, seg);
+}
+
 template <typename T>
 class Result {
 public:

@@ -7,43 +7,6 @@
 
 namespace cykive {
 
-Status BitReader::readBit(bool& out) {
-    if (bitPos_ >= totalBits_) {
-        return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading bit");
-    }
-    const size_t byteIdx = bitPos_ >> 3U;
-    const unsigned int bitOffset = static_cast<unsigned int>(bitPos_ & 7U);
-    out = ((data_[byteIdx] >> bitOffset) & 1U) != 0;
-    ++bitPos_;
-    return Status::ok();
-}
-
-Status BitReader::readBits(uint32_t bitCount, uint64_t& out) {
-    if (bitCount > 64) {
-        return Status::error(ErrorCode::InvalidArgument, "readBits bitCount exceeds 64");
-    }
-    if (bitCount > bitsRemaining()) {
-        return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF reading bits");
-    }
-    uint64_t result = 0;
-    uint32_t written = 0;
-    uint32_t remaining = bitCount;
-    while (remaining > 0) {
-        const size_t byteIdx = bitPos_ >> 3U;
-        const uint32_t bitOffset = static_cast<uint32_t>(bitPos_ & 7U);
-        const uint32_t avail = 8U - bitOffset;
-        const uint32_t chunk = remaining < avail ? remaining : avail;
-        const uint8_t mask = static_cast<uint8_t>((1U << chunk) - 1U);
-        const uint64_t bits = static_cast<uint64_t>((data_[byteIdx] >> bitOffset) & mask);
-        result |= (bits << written);
-        written += chunk;
-        bitPos_ += chunk;
-        remaining -= chunk;
-    }
-    out = result;
-    return Status::ok();
-}
-
 Status BitReader::alignToByte() {
     const size_t rem = bitPos_ & 7U;
     if (rem != 0) {

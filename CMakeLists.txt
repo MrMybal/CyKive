@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CyKive
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Standalone C++20 serialization, eternal versioning, and reflection library"
     LANGUAGES CXX
 )
@@ -16,6 +16,19 @@ option(CYKIVE_BUILD_MEASUREMENTS "Build CyKive performance measurement suite" OF
 option(CYKIVE_BUILD_EXAMPLES "Build CyKive example programs" OFF)
 option(CYKIVE_BUILD_CLI "Build cykive_cli command-line tool" OFF)
 option(CYKIVE_SANITIZE_ADDRESS "Enable AddressSanitizer (and UBSan where supported)" OFF)
+# Optional compression codecs (external libraries; the core libraries never depend on them)
+option(CYKIVE_WITH_LZ4 "Build the optional CyKive::Lz4 codec target (requires liblz4)" OFF)
+option(CYKIVE_WITH_ZSTD "Build the optional CyKive::Zstd codec target (requires libzstd)" OFF)
+option(CYKIVE_BUILD_BENCHMARKS "Build the game-oriented benchmark (bench/GameBench.cpp)" OFF)
+option(CYKIVE_BUILD_LIBFUZZER "Build the libFuzzer target (Clang only)" OFF)
+if(CYKIVE_BUILD_LIBFUZZER)
+    # libFuzzer instruments with ASan; the library must be built with the same sanitizer.
+    set(CYKIVE_SANITIZE_ADDRESS ON CACHE BOOL "Enable AddressSanitizer (and UBSan where supported)" FORCE)
+endif()
+if(CYKIVE_BUILD_LIBFUZZER AND WIN32 AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+    # The Windows libFuzzer runtime is built against the static CRT; every target must match.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 function(cykive_apply_compiler_flags TARGET_NAME)
     target_compile_features(${TARGET_NAME} PUBLIC cxx_std_20)
@@ -113,6 +126,48 @@ add_library(CyKive::CyKive ALIAS cykive)
 target_link_libraries(cykive INTERFACE cykive_core cykive_json cykive_bitstream)
 
 # ---------------------------------------------------------------------------
+# Optional compression codecs: CyKive::Lz4 / CyKive::Zstd (opt-in, header-only)
+# ---------------------------------------------------------------------------
+if(CYKIVE_WITH_LZ4 OR CYKIVE_WITH_ZSTD)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyKiveCodecDeps.cmake")
+endif()
+
+if(CYKIVE_WITH_LZ4)
+    cykive_find_lz4()
+    if(NOT CyKive_LZ4_FOUND)
+        message(FATAL_ERROR "CYKIVE_WITH_LZ4=ON but liblz4 was not found (set LZ4_ROOT or CMAKE_PREFIX_PATH)")
+    endif()
+    add_library(cykive_lz4 INTERFACE)
+    add_library(CyKive::Lz4 ALIAS cykive_lz4)
+    target_link_libraries(cykive_lz4 INTERFACE cykive_core CyKiveDeps::LZ4)
+    target_compile_definitions(cykive_lz4 INTERFACE CYKIVE_HAS_LZ4=1)
+    set_target_properties(cykive_lz4 PROPERTIES EXPORT_NAME Lz4)
+    install(TARGETS cykive_lz4 EXPORT CyKiveTargets)
+endif()
+
+if(CYKIVE_WITH_ZSTD)
+    cykive_find_zstd()
+    if(NOT CyKive_ZSTD_FOUND)
+        message(FATAL_ERROR "CYKIVE_WITH_ZSTD=ON but libzstd was not found (set ZSTD_ROOT or CMAKE_PREFIX_PATH)")
+    endif()
+    add_library(cykive_zstd INTERFACE)
+    add_library(CyKive::Zstd ALIAS cykive_zstd)
+    target_link_libraries(cykive_zstd INTERFACE cykive_core CyKiveDeps::Zstd)
+    target_compile_definitions(cykive_zstd INTERFACE CYKIVE_HAS_ZSTD=1)
+    set_target_properties(cykive_zstd PROPERTIES EXPORT_NAME Zstd)
+    install(TARGETS cykive_zstd EXPORT CyKiveTargets)
+endif()
+
+if(CYKIVE_WITH_LZ4 OR CYKIVE_WITH_ZSTD)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyKiveCodecDeps.cmake"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CyKive
+    )
+endif()
+# ---------------------------------------------------------------------------
+# End optional compression codecs
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
 # CLI (opt-in)
 # ---------------------------------------------------------------------------
 if(CYKIVE_BUILD_CLI)
@@ -141,6 +196,28 @@ if(CYKIVE_BUILD_TESTS)
     cykive_add_test(cykive_json_convert_regression tests/JsonAndConvertRegression.cpp)
     cykive_add_test(cykive_bitstream_delta_regression tests/BitStreamDeltaRegression.cpp)
     cykive_add_test(cykive_security_fuzz_regression tests/SecurityFuzzRegression.cpp)
+    cykive_add_test(cykive_allocation_budgets tests/AllocationBudgets.cpp)
+    cykive_add_test(cykive_property_fuzz tests/fuzz/PropertyFuzz.cpp)
+endif()
+
+# ---------------------------------------------------------------------------
+# Optional compression codecs (tests)
+# ---------------------------------------------------------------------------
+if(CYKIVE_BUILD_TESTS AND (CYKIVE_WITH_LZ4 OR CYKIVE_WITH_ZSTD))
+    cykive_add_test(cykive_compression_codecs tests/CompressionCodecs.cpp)
+    if(CYKIVE_WITH_LZ4)
+        target_link_libraries(cykive_compression_codecs PRIVATE CyKive::Lz4)
+    endif()
+    if(CYKIVE_WITH_ZSTD)
+        target_link_libraries(cykive_compression_codecs PRIVATE CyKive::Zstd)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Netcode helpers (header-only include/cykive/net, tests)
+# ---------------------------------------------------------------------------
+if(CYKIVE_BUILD_TESTS)
+    cykive_add_test(cykive_net_snapshot_regression tests/NetSnapshotRegression.cpp)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -150,6 +227,26 @@ if(CYKIVE_BUILD_MEASUREMENTS)
     add_executable(cykive_measurements tests/Measurements.cpp)
     cykive_apply_compiler_flags(cykive_measurements)
     target_link_libraries(cykive_measurements PRIVATE CyKive::CyKive)
+endif()
+
+# ---------------------------------------------------------------------------
+# Benchmarks and fuzzers (opt-in)
+# ---------------------------------------------------------------------------
+if(CYKIVE_BUILD_BENCHMARKS)
+    add_executable(cykive_game_bench bench/GameBench.cpp)
+    cykive_apply_compiler_flags(cykive_game_bench)
+    target_link_libraries(cykive_game_bench PRIVATE CyKive::CyKive)
+endif()
+
+if(CYKIVE_BUILD_LIBFUZZER)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "CYKIVE_BUILD_LIBFUZZER requires Clang (-fsanitize=fuzzer)")
+    endif()
+    add_executable(cykive_libfuzzer tests/fuzz/LibFuzzerTargets.cpp)
+    cykive_apply_compiler_flags(cykive_libfuzzer)
+    target_compile_options(cykive_libfuzzer PRIVATE -fsanitize=fuzzer)
+    target_link_options(cykive_libfuzzer PRIVATE -fsanitize=fuzzer)
+    target_link_libraries(cykive_libfuzzer PRIVATE CyKive::CyKive)
 endif()
 
 # ---------------------------------------------------------------------------

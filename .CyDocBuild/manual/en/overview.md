@@ -9,7 +9,7 @@ revision: 1
 
 ## One schema, several workflows {#workflows}
 
-CyKive 0.1.0 is a standalone C++20 library for developers building save systems, editable configuration, asset tools or state synchronization. Declare a stable `TypeSchema<T>` once, then use its field IDs and metadata throughout your application.
+CyKive 0.2.0 is a standalone C++20 library for developers building save systems, editable configuration, asset tools or state synchronization. Declare a stable `TypeSchema<T>` once, then use its field IDs and metadata throughout your application.
 
 ```diagram
 {"type":"flow","title":"Schema-driven data","description":"A type schema feeds persistence and runtime tools.","nodes":[{"id":"schema","label":"TypeSchema<T>","x":0,"y":80},{"id":"storage","label":"Binary / JSON","x":260,"y":0},{"id":"tools","label":"Reflection / Delta","x":260,"y":160}],"edges":[{"from":"schema","to":"storage"},{"from":"schema","to":"tools"}]}

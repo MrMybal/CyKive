@@ -8,44 +8,6 @@
 
 namespace cykive {
 
-void BitWriter::writeBit(bool bit) {
-    const size_t byteIdx = bitPos_ >> 3U;
-    const unsigned int bitOffset = static_cast<unsigned int>(bitPos_ & 7U);
-    if (byteIdx >= bytes_.size()) {
-        bytes_.push_back(0);
-    }
-    if (bit) {
-        bytes_[byteIdx] |= static_cast<uint8_t>(1U << bitOffset);
-    }
-    ++bitPos_;
-}
-
-Status BitWriter::writeBits(uint64_t value, uint32_t bitCount) {
-    if (bitCount > 64) {
-        return Status::error(ErrorCode::InvalidArgument, "writeBits bitCount exceeds 64");
-    }
-    if (bitCount == 0) {
-        return Status::ok();
-    }
-    uint32_t remaining = bitCount;
-    while (remaining > 0) {
-        const size_t byteIdx = bitPos_ >> 3U;
-        const uint32_t bitOffset = static_cast<uint32_t>(bitPos_ & 7U);
-        if (byteIdx >= bytes_.size()) {
-            bytes_.push_back(0);
-        }
-        const uint32_t space = 8U - bitOffset;
-        const uint32_t chunk = remaining < space ? remaining : space;
-        const uint8_t mask = static_cast<uint8_t>((1U << chunk) - 1U);
-        const uint8_t bits = static_cast<uint8_t>(value & mask);
-        bytes_[byteIdx] |= static_cast<uint8_t>(bits << bitOffset);
-        value >>= chunk;
-        bitPos_ += chunk;
-        remaining -= chunk;
-    }
-    return Status::ok();
-}
-
 void BitWriter::alignToByte() {
     const size_t rem = bitPos_ & 7U;
     if (rem != 0) {

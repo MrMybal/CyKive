@@ -19,6 +19,8 @@ struct ReadLimits {
     bool verifyChecksum = true;
     bool verifyRootTypeId = true;
     bool allowUnknownFields = true;
+    // Reject documents written without an XXH64 checksum (WriteOptions::computeChecksum=false).
+    bool requireChecksum = false;
 };
 
 class AllocationBudget {

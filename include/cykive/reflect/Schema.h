@@ -122,22 +122,73 @@ template <typename T>
     }
 }
 
+// Lightweight per-field description handed to hot-path visitors that opt in with
+// `static constexpr bool kLightweightFieldMeta = true;`. It never allocates: the name is a
+// view on the literal passed to `field<Id>("name", ...)`, and aliases/category/tooltip are
+// dropped (they only matter to inspectors / JSON). Such visitors implement
+//   template <typename Owner, typename MemberT>
+//   void onField(const FieldInfo& info, MemberT Owner::* ptr, const MemberT* defaultVal);
+// and may declare `static constexpr bool kNeedsFieldDefaults = false;` to skip storing
+// `.defaultValue(...)` (defaultVal is then always nullptr).
+struct FieldInfo {
+    FieldId id = kInvalidFieldId;
+    std::string_view name;
+    FieldFlags flags = FieldFlags::None;
+    RangeMeta range{};
+    bool hasDefault = false;
+};
+
+namespace detail {
+template <typename Visitor>
+[[nodiscard]] consteval bool isLightweightVisitor() {
+    if constexpr (requires { Visitor::kLightweightFieldMeta; }) {
+        return Visitor::kLightweightFieldMeta;
+    } else {
+        return false;
+    }
+}
+
+template <typename Visitor>
+[[nodiscard]] consteval bool visitorNeedsDefaults() {
+    if constexpr (requires { Visitor::kNeedsFieldDefaults; }) {
+        return Visitor::kNeedsFieldDefaults;
+    } else {
+        return true;
+    }
+}
+
+struct NoStoredDefault {};
+} // namespace detail
+
 // Fluent field declaration handle. Commits to the visitor when destroyed at the end of the
 // full-expression so chained calls (.defaultValue, .alias, .range, .flags, ...) are all captured.
 template <typename Visitor, typename Owner, typename MemberT>
 class FieldBuilder {
+    static constexpr bool kLite = detail::isLightweightVisitor<Visitor>();
+    static constexpr bool kStoreDefault = detail::visitorNeedsDefaults<Visitor>();
+    using MetaT = std::conditional_t<kLite, FieldInfo, FieldMeta>;
+    using DefaultStorage =
+        std::conditional_t<kStoreDefault, std::optional<MemberT>, detail::NoStoredDefault>;
+
 public:
     FieldBuilder(Visitor& visitor, FieldId id, std::string_view name, MemberT Owner::* memberPtr)
         : visitor_(visitor), memberPtr_(memberPtr) {
         meta_.id = id;
-        meta_.name = std::string(name);
+        if constexpr (kLite) {
+            meta_.name = name;
+        } else {
+            meta_.name = std::string(name);
+        }
     }
 
     ~FieldBuilder() {
         if (!committed_) {
             committed_ = true;
-            visitor_.template onField<Owner, MemberT>(
-                meta_, memberPtr_, defaultValue_ ? &(*defaultValue_) : nullptr);
+            const MemberT* def = nullptr;
+            if constexpr (kStoreDefault) {
+                def = defaultValue_ ? &(*defaultValue_) : nullptr;
+            }
+            visitor_.template onField<Owner, MemberT>(meta_, memberPtr_, def);
         }
     }
 
@@ -147,13 +198,21 @@ public:
     FieldBuilder& operator=(FieldBuilder&&) = delete;
 
     FieldBuilder& defaultValue(MemberT value) {
-        defaultValue_.emplace(std::move(value));
+        if constexpr (kStoreDefault) {
+            defaultValue_.emplace(std::move(value));
+        } else {
+            (void)value;
+        }
         meta_.hasDefault = true;
         return *this;
     }
 
     FieldBuilder& alias(std::string_view aliasName) {
-        meta_.aliases.emplace_back(aliasName);
+        if constexpr (!kLite) {
+            meta_.aliases.emplace_back(aliasName);
+        } else {
+            (void)aliasName;
+        }
         return *this;
     }
 
@@ -166,12 +225,20 @@ public:
     }
 
     FieldBuilder& category(std::string_view cat) {
-        meta_.category = std::string(cat);
+        if constexpr (!kLite) {
+            meta_.category = std::string(cat);
+        } else {
+            (void)cat;
+        }
         return *this;
     }
 
     FieldBuilder& tooltip(std::string_view tip) {
-        meta_.tooltip = std::string(tip);
+        if constexpr (!kLite) {
+            meta_.tooltip = std::string(tip);
+        } else {
+            (void)tip;
+        }
         return *this;
     }
 
@@ -193,8 +260,8 @@ public:
 private:
     Visitor& visitor_;
     MemberT Owner::* memberPtr_;
-    FieldMeta meta_{};
-    std::optional<MemberT> defaultValue_;
+    MetaT meta_{};
+    DefaultStorage defaultValue_{};
     bool committed_ = false;
 };
 

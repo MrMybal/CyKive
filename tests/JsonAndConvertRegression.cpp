@@ -3,10 +3,13 @@
 
 #include <cmath>
 #include <cstdint>
+#include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -478,11 +481,474 @@ void testAuditVariantNumericAndNonFiniteFloats(test::TestContext& ctx) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------
+// Audit regressions: integer literal overflow, struct vs map object limits, nested optionals,
+// UTF-8 validation, dynamic JSON -> binary wire type validation.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+struct RegressBigInts {
+    int64_t big = 0;
+    uint64_t ubig = 0;
+    double d = 0.0;
+};
+
+struct RegressStringMap {
+    std::map<std::string, int32_t> m;
+};
+
+struct RegressOneField {
+    int32_t v = 0;
+};
+
+struct RegressNestedOptional {
+    std::optional<std::optional<int32_t>> absent;
+    std::optional<std::optional<int32_t>> engagedEmpty;
+    std::optional<std::optional<int32_t>> engagedValue;
+    std::optional<int32_t> single;
+    std::optional<int32_t> singleEmpty;
+    std::optional<std::optional<std::map<std::string, int32_t>>> trickyMap;
+    std::optional<std::optional<std::optional<int32_t>>> triple;
+
+    bool operator==(const RegressNestedOptional&) const = default;
+};
+
+struct RegressText {
+    std::string s;
+};
+
+struct RegressStringSeq {
+    std::vector<std::string> v;
+};
+
+struct RegressMapOptional {
+    std::map<int32_t, std::string> m;
+    std::optional<int32_t> o;
+    double d = 0.0;
+};
+
+} // namespace
+
+namespace cykive {
+
+template <>
+struct TypeSchema<RegressBigInts> {
+    static constexpr std::string_view kTypeName = "regress.BigInts";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("big", &RegressBigInts::big);
+        s.template field<2>("ubig", &RegressBigInts::ubig);
+        s.template field<3>("d", &RegressBigInts::d);
+    }
+};
+
+template <>
+struct TypeSchema<RegressStringMap> {
+    static constexpr std::string_view kTypeName = "regress.StringMap";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("m", &RegressStringMap::m);
+    }
+};
+
+template <>
+struct TypeSchema<RegressOneField> {
+    static constexpr std::string_view kTypeName = "regress.OneField";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("v", &RegressOneField::v);
+    }
+};
+
+template <>
+struct TypeSchema<RegressNestedOptional> {
+    static constexpr std::string_view kTypeName = "regress.NestedOptional";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("absent", &RegressNestedOptional::absent);
+        s.template field<2>("engagedEmpty", &RegressNestedOptional::engagedEmpty);
+        s.template field<3>("engagedValue", &RegressNestedOptional::engagedValue);
+        s.template field<4>("single", &RegressNestedOptional::single);
+        s.template field<5>("singleEmpty", &RegressNestedOptional::singleEmpty);
+        s.template field<6>("trickyMap", &RegressNestedOptional::trickyMap);
+        s.template field<7>("triple", &RegressNestedOptional::triple);
+    }
+};
+
+template <>
+struct TypeSchema<RegressText> {
+    static constexpr std::string_view kTypeName = "regress.Text";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("s", &RegressText::s);
+    }
+};
+
+template <>
+struct TypeSchema<RegressStringSeq> {
+    static constexpr std::string_view kTypeName = "regress.StringSeq";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("v", &RegressStringSeq::v);
+    }
+};
+
+template <>
+struct TypeSchema<RegressMapOptional> {
+    static constexpr std::string_view kTypeName = "regress.MapOptional";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("m", &RegressMapOptional::m);
+        s.template field<2>("o", &RegressMapOptional::o);
+        s.template field<3>("d", &RegressMapOptional::d);
+    }
+};
+
+} // namespace cykive
+
+namespace {
+
+void testJsonIntegerLiteralOverflow(test::TestContext& ctx) {
+    // Below INT64_MIN: was silently clamped to INT64_MIN.
+    auto below = JsonReader::readFromString<RegressBigInts>(R"({"big":-9223372036854775809})");
+    CYKIVE_CHECK(ctx, !below.isOk());
+    CYKIVE_CHECK(ctx, below.status().code == ErrorCode::TypeMismatch);
+    auto farBelow = JsonReader::readFromString<RegressBigInts>(R"({"big":-9223372036854776832})");
+    CYKIVE_CHECK(ctx, !farBelow.isOk());
+
+    auto minOk = JsonReader::readFromString<RegressBigInts>(R"({"big":-9223372036854775808})");
+    CYKIVE_CHECK(ctx, minOk.isOk() && minOk.value().big == (std::numeric_limits<int64_t>::min)());
+
+    // Above UINT64_MAX.
+    auto above = JsonReader::readFromString<RegressBigInts>(R"({"ubig":18446744073709551616})");
+    CYKIVE_CHECK(ctx, !above.isOk());
+    auto aboveSigned = JsonReader::readFromString<RegressBigInts>(R"({"big":18446744073709551616})");
+    CYKIVE_CHECK(ctx, !aboveSigned.isOk());
+    auto maxOk = JsonReader::readFromString<RegressBigInts>(R"({"ubig":18446744073709551615})");
+    CYKIVE_CHECK(ctx, maxOk.isOk() && maxOk.value().ubig == (std::numeric_limits<uint64_t>::max)());
+
+    // Floating-point targets still accept huge integer literals (nearest double).
+    auto asDouble = JsonReader::readFromString<RegressBigInts>(R"({"d":-9223372036854775809})");
+    CYKIVE_CHECK(ctx, asDouble.isOk() && asDouble.value().d == -9223372036854775808.0);
+    auto hugeDouble = JsonReader::readFromString<RegressBigInts>(R"({"d":100000000000000000000000})");
+    CYKIVE_CHECK(ctx, hugeDouble.isOk() && hugeDouble.value().d == 1e23);
+
+    // Exponent forms are floats, not overflowed integer literals.
+    auto expForm = JsonReader::readFromString<RegressBigInts>(R"({"big":-9.2233720368547758e18})");
+    CYKIVE_CHECK(ctx, expForm.isOk() && expForm.value().big == (std::numeric_limits<int64_t>::min)());
+}
+
+void testJsonStructVsMapObjectLimits(test::TestContext& ctx) {
+    // A string-keyed map larger than maxStructFields (65535) used to write but fail to read.
+    RegressStringMap big;
+    for (int32_t i = 0; i < 70000; ++i) {
+        big.m["k" + std::to_string(i)] = i;
+    }
+    JsonWriteOptions compact;
+    compact.pretty = false;
+    auto js = JsonWriter::writeToString(big, compact);
+    CYKIVE_CHECK(ctx, js.isOk());
+    if (js.isOk()) {
+        auto back = JsonReader::readFromString<RegressStringMap>(js.value());
+        CYKIVE_CHECK(ctx, back.isOk());
+        if (back.isOk()) {
+            CYKIVE_CHECK_EQ(ctx, back.value().m.size(), size_t{70000});
+            CYKIVE_CHECK(ctx, back.value().m == big.m);
+        }
+    }
+
+    // maxStructFields applies to struct objects (metadata keys excluded) ...
+    JsonReadOptions strict;
+    strict.limits.maxStructFields = 2;
+    auto tooMany = JsonReader::readFromString<RegressOneField>(
+        R"({"__type":"regress.OneField","__version":1,"v":1,"x":2,"y":3})", strict);
+    CYKIVE_CHECK(ctx, !tooMany.isOk() && tooMany.status().code == ErrorCode::LimitExceeded);
+    auto withinLimit = JsonReader::readFromString<RegressOneField>(
+        R"({"__type":"regress.OneField","__version":1,"v":1,"x":2})", strict);
+    CYKIVE_CHECK(ctx, withinLimit.isOk() && withinLimit.value().v == 1);
+    // ... but not to maps.
+    auto mapOk = JsonReader::readFromString<RegressStringMap>(R"({"m":{"a":1,"b":2,"c":3,"d":4}})", strict);
+    CYKIVE_CHECK(ctx, mapOk.isOk() && mapOk.value().m.size() == 4);
+    // Maps honour maxSequenceElements.
+    JsonReadOptions smallSeq;
+    smallSeq.limits.maxSequenceElements = 3;
+    auto mapTooBig = JsonReader::readFromString<RegressStringMap>(R"({"m":{"a":1,"b":2,"c":3,"d":4}})", smallSeq);
+    CYKIVE_CHECK(ctx, !mapTooBig.isOk() && mapTooBig.status().code == ErrorCode::LimitExceeded);
+}
+
+void testJsonNestedOptionalRoundTrip(test::TestContext& ctx) {
+    RegressNestedOptional in;
+    in.absent = std::nullopt;
+    in.engagedEmpty.emplace(std::nullopt);
+    in.engagedValue.emplace(5);
+    in.single = 7;
+    in.singleEmpty = std::nullopt;
+    in.trickyMap.emplace(std::map<std::string, int32_t>{{"__some", 1}});
+    in.triple.emplace(std::optional<std::optional<int32_t>>{std::optional<int32_t>{}});
+
+    JsonWriteOptions opts;
+    opts.pretty = false;
+    opts.includeTypeMetadata = false;
+    auto js = JsonWriter::writeToString(in, opts);
+    CYKIVE_CHECK(ctx, js.isOk());
+    if (!js.isOk()) {
+        return;
+    }
+    const std::string& text = js.value();
+    // Single-level optionals and engaged nested values keep the historical encoding.
+    CYKIVE_CHECK(ctx, text.find(R"("single":7)") != std::string::npos);
+    CYKIVE_CHECK(ctx, text.find(R"("singleEmpty":null)") != std::string::npos);
+    CYKIVE_CHECK(ctx, text.find(R"("absent":null)") != std::string::npos);
+    CYKIVE_CHECK(ctx, text.find(R"("engagedValue":5)") != std::string::npos);
+    // Engaged-but-empty nested optional is distinguishable from a disengaged one.
+    CYKIVE_CHECK(ctx, text.find(R"("engagedEmpty":{"__some":null})") != std::string::npos);
+
+    auto back = JsonReader::readFromString<RegressNestedOptional>(text);
+    CYKIVE_CHECK(ctx, back.isOk());
+    if (back.isOk()) {
+        const auto& out = back.value();
+        CYKIVE_CHECK(ctx, !out.absent.has_value());
+        CYKIVE_CHECK(ctx, out.engagedEmpty.has_value() && !out.engagedEmpty->has_value());
+        CYKIVE_CHECK(ctx, out.engagedValue.has_value() && out.engagedValue->has_value() && **out.engagedValue == 5);
+        CYKIVE_CHECK(ctx, out.trickyMap.has_value() && out.trickyMap->has_value() &&
+                              (*out.trickyMap)->size() == 1 && (*out.trickyMap)->at("__some") == 1);
+        CYKIVE_CHECK(ctx, out.triple.has_value() && out.triple->has_value() && !(*out.triple)->has_value());
+        CYKIVE_CHECK(ctx, out == in);
+    }
+
+    // Legacy JSON (unwrapped engaged value) still reads.
+    auto legacy = JsonReader::readFromString<RegressNestedOptional>(R"({"engagedValue":9})");
+    CYKIVE_CHECK(ctx, legacy.isOk() && legacy.value().engagedValue.has_value() &&
+                          legacy.value().engagedValue->has_value() && **legacy.value().engagedValue == 9);
+
+    // Binary round-trip agrees.
+    auto bin = BinaryWriter::writeDocument(in);
+    CYKIVE_CHECK(ctx, bin.isOk());
+    if (bin.isOk()) {
+        auto binBack = BinaryReader::readDocument<RegressNestedOptional>(bin.value());
+        CYKIVE_CHECK(ctx, binBack.isOk() && binBack.value() == in);
+    }
+}
+
+void testJsonUtf8Validation(test::TestContext& ctx) {
+    const auto parseFails = [](std::string_view text) {
+        auto r = JsonReader::parseJson(text);
+        return !r.isOk() && r.status().code == ErrorCode::JsonParseError;
+    };
+    CYKIVE_CHECK(ctx, parseFails("\"\xC3\x28\""));         // bad continuation
+    CYKIVE_CHECK(ctx, parseFails("\"\xC0\xAF\""));         // overlong '/'
+    CYKIVE_CHECK(ctx, parseFails("\"\xE0\x80\xAF\""));     // overlong 3-byte
+    CYKIVE_CHECK(ctx, parseFails("\"\xED\xA0\x80\""));     // encoded surrogate U+D800
+    CYKIVE_CHECK(ctx, parseFails("\"\xF4\x90\x80\x80\"")); // > U+10FFFF
+    CYKIVE_CHECK(ctx, parseFails("\"\xE2\x82\""));         // truncated
+    CYKIVE_CHECK(ctx, parseFails("\"\xFF\""));
+    CYKIVE_CHECK(ctx, parseFails("{\"\x80\":1}"));          // keys are validated too
+    // Build the backslash-u escapes at runtime (MSVC rejects surrogate UCNs even in raw literals).
+    const std::string esc(1, static_cast<char>(0x5C));
+    CYKIVE_CHECK(ctx, parseFails("\"" + esc + "uD800\""));            // lone high surrogate
+    CYKIVE_CHECK(ctx, parseFails("\"" + esc + "uD800x\""));
+    CYKIVE_CHECK(ctx, parseFails("\"" + esc + "uD800" + esc + "u0041\""));  // high + non-low
+    CYKIVE_CHECK(ctx, parseFails("\"" + esc + "uDC00\""));            // lone low surrogate
+
+    auto pair = JsonReader::parseJson("\"" + esc + "uD83D" + esc + "uDE00\"");
+    CYKIVE_CHECK(ctx, pair.isOk() && pair.value().asString() != nullptr &&
+                          *pair.value().asString() == "\xF0\x9F\x98\x80");
+    auto raw = JsonReader::parseJson("\"caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80\"");
+    CYKIVE_CHECK(ctx, raw.isOk() && raw.value().asString() != nullptr &&
+                          *raw.value().asString() == "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80");
+
+    CYKIVE_CHECK(ctx, isValidUtf8("plain ascii"));
+    CYKIVE_CHECK(ctx, isValidUtf8("\xEF\xBF\xBD"));
+    CYKIVE_CHECK(ctx, !isValidUtf8("\xED\xBF\xBF"));
+
+    // Typed writer refuses to emit invalid UTF-8 ...
+    RegressText bad;
+    bad.s = std::string("ok\xFF");
+    auto badJson = JsonWriter::writeToString(bad);
+    CYKIVE_CHECK(ctx, !badJson.isOk() && badJson.status().code == ErrorCode::InvalidArgument);
+    RegressStringMap badKey;
+    badKey.m[std::string("\xC0")] = 1;
+    CYKIVE_CHECK(ctx, !JsonWriter::writeToString(badKey).isOk());
+    RegressText good;
+    good.s = "caf\xC3\xA9";
+    auto goodJson = JsonWriter::writeToString(good);
+    CYKIVE_CHECK(ctx, goodJson.isOk());
+    if (goodJson.isOk()) {
+        auto goodBack = JsonReader::readFromString<RegressText>(goodJson.value());
+        CYKIVE_CHECK(ctx, goodBack.isOk() && goodBack.value().s == good.s);
+    }
+    // ... and the raw formatter never produces invalid JSON text.
+    const std::string formatted = JsonWriter::formatJson(JsonValue(std::string("a\xFF" "b")));
+    CYKIVE_CHECK(ctx, isValidUtf8(formatted));
+    CYKIVE_CHECK(ctx, JsonReader::parseJson(formatted).isOk());
+
+    // Dynamic JSON of a std::string holding bytes that are not UTF-8 falls back to base64.
+    RegressText binaryText;
+    binaryText.s = std::string("\xFF\x00\xFE", 3);
+    WriteOptions wo;
+    wo.embedSchema = true;
+    auto bin = BinaryWriter::writeDocument(binaryText, wo);
+    CYKIVE_CHECK(ctx, bin.isOk());
+    if (bin.isOk()) {
+        auto dyn = convertDynamicBinaryToJson(bin.value());
+        CYKIVE_CHECK(ctx, dyn.isOk() && isValidUtf8(dyn.value()));
+        if (dyn.isOk()) {
+            auto rebuilt = convertDynamicJsonToBinary(dyn.value());
+            CYKIVE_CHECK(ctx, rebuilt.isOk());
+            if (rebuilt.isOk()) {
+                auto typed = BinaryReader::readDocument<RegressText>(rebuilt.value());
+                CYKIVE_CHECK(ctx, typed.isOk() && typed.value().s == binaryText.s);
+            }
+        }
+    }
+}
+
+// Finds the DynamicNode JSON object of field `name` inside a struct node.
+JsonObject* findDynamicField(JsonObject& structNode, std::string_view name) {
+    auto fIt = structNode.find("fields");
+    if (fIt == structNode.end() || fIt->second.asArray() == nullptr) {
+        return nullptr;
+    }
+    for (auto& f : *fIt->second.asArray()) {
+        JsonObject* fo = f.asObject();
+        if (fo == nullptr) continue;
+        auto nIt = fo->find("name");
+        if (nIt != fo->end() && nIt->second.asString() != nullptr && *nIt->second.asString() == name) {
+            return fo->find("value")->second.asObject();
+        }
+    }
+    return nullptr;
+}
+
+void testDynamicJsonWireTypeValidation(test::TestContext& ctx) {
+    WriteOptions wo;
+    wo.embedSchema = true;
+
+    // R7: a sequence<string> whose first element is tampered into a Fixed64 used to convert fine and
+    // then be decoded by the typed reader with the wrong layout.
+    RegressStringSeq seq{{"aaaa", "bbbb"}};
+    auto seqBin = BinaryWriter::writeDocument(seq, wo);
+    CYKIVE_CHECK(ctx, seqBin.isOk());
+    auto mapBin = BinaryWriter::writeDocument(RegressMapOptional{{{1, "one"}, {2, "two"}}, 5, 2.5}, wo);
+    CYKIVE_CHECK(ctx, mapBin.isOk());
+    if (!seqBin.isOk() || !mapBin.isOk()) {
+        return;
+    }
+
+    auto seqDoc = DynamicDocument::readFromBytes(seqBin.value());
+    auto mapDoc = DynamicDocument::readFromBytes(mapBin.value());
+    CYKIVE_CHECK(ctx, seqDoc.isOk() && mapDoc.isOk());
+    if (!seqDoc.isOk() || !mapDoc.isOk()) {
+        return;
+    }
+    auto seqJson = dynamicDocumentToJsonValue(seqDoc.value());
+    auto mapJson = dynamicDocumentToJsonValue(mapDoc.value());
+    CYKIVE_CHECK(ctx, seqJson.isOk() && mapJson.isOk());
+    if (!seqJson.isOk() || !mapJson.isOk()) {
+        return;
+    }
+
+    // Untampered: exact round trip (binary -> dynamic JSON -> binary -> dynamic JSON).
+    {
+        const std::string text = JsonWriter::formatJson(seqJson.value());
+        auto rebuilt = convertDynamicJsonToBinary(text);
+        CYKIVE_CHECK(ctx, rebuilt.isOk());
+        if (rebuilt.isOk()) {
+            auto typed = BinaryReader::readDocument<RegressStringSeq>(rebuilt.value());
+            CYKIVE_CHECK(ctx, typed.isOk() && typed.value().v == seq.v);
+            auto again = convertDynamicBinaryToJson(rebuilt.value());
+            CYKIVE_CHECK(ctx, again.isOk() && again.value() == text);
+        }
+    }
+
+    using Mutator = void (*)(JsonObject& root);
+    const auto expectRejected = [&](const JsonValue& base, Mutator mutate, const char* label) {
+        JsonValue copy = base;
+        JsonObject* top = copy.asObject();
+        JsonObject* root = top != nullptr ? top->find("root")->second.asObject() : nullptr;
+        if (root == nullptr) {
+            CYKIVE_CHECK(ctx, root != nullptr);
+            return;
+        }
+        mutate(*root);
+        auto res = convertDynamicJsonToBinary(JsonWriter::formatJson(copy));
+        if (res.isOk() || res.status().code != ErrorCode::InvalidFormat) {
+            std::cerr << "[detail] tamper case not rejected with InvalidFormat: " << label << "\n";
+        }
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    };
+
+    expectRejected(seqJson.value(), [](JsonObject& root) {
+        JsonObject* v = findDynamicField(root, "v");
+        JsonObject& first = *(*v)["elements"].asArray()->front().asObject();
+        first.clear();
+        first["wt"] = JsonValue(uint64_t{3});
+        first["v"] = JsonValue(1.5);
+    }, "sequence element wt");
+    expectRejected(seqJson.value(), [](JsonObject& root) {
+        JsonObject* v = findDynamicField(root, "v");
+        (*v)["elemWt"] = JsonValue(uint64_t{0});
+    }, "sequence elemWt");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* m = findDynamicField(root, "m");
+        JsonObject& k = *(*(*m)["entries"].asArray()->front().asObject())["k"].asObject();
+        k.clear();
+        k["wt"] = JsonValue(uint64_t{0});
+        k["v"] = JsonValue(uint64_t{1});
+    }, "map key wt");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* m = findDynamicField(root, "m");
+        JsonObject& v = *(*(*m)["entries"].asArray()->front().asObject())["v"].asObject();
+        v.clear();
+        v["wt"] = JsonValue(uint64_t{1});
+        v["v"] = JsonValue(int64_t{-1});
+    }, "map value wt");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* o = findDynamicField(root, "o");
+        (*o)["innerWt"] = JsonValue(uint64_t{0});
+    }, "optional innerWt");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* o = findDynamicField(root, "o");
+        (*o)["hasValue"] = JsonValue(uint64_t{1});
+    }, "optional hasValue type");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* d = findDynamicField(root, "d");
+        (*d)["v"] = JsonValue(9.75);
+    }, "Fixed64 v/bits mismatch");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* d = findDynamicField(root, "d");
+        (*d)["vk"] = JsonValue(uint64_t{12}); // String hint on a Fixed64
+    }, "vk inconsistent with wt");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* d = findDynamicField(root, "d");
+        (*d)["vk"] = JsonValue(uint64_t{200});
+    }, "vk out of range");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonArray& fields = *root["fields"].asArray();
+        fields.push_back(fields.front());
+    }, "duplicate field id");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        JsonObject* m = findDynamicField(root, "m");
+        JsonObject& v = *(*(*m)["entries"].asArray()->front().asObject())["v"].asObject();
+        v["encoding"] = JsonValue("hex");
+    }, "unknown bytes encoding");
+    expectRejected(mapJson.value(), [](JsonObject& root) {
+        root["typeId"] = JsonValue("not-a-number");
+    }, "struct typeId type");
+}
+
+} // namespace
+
 int main() {
     cykive::test::TestContext ctx;
     testTypedJsonRoundTripAndDeterminism(ctx);
     testAliasesAndJsonc(ctx);
     testJsonMigrationChainV1ToV4(ctx);
     testAuditVariantNumericAndNonFiniteFloats(ctx);
+    testJsonIntegerLiteralOverflow(ctx);
+    testJsonStructVsMapObjectLimits(ctx);
+    testJsonNestedOptionalRoundTrip(ctx);
+    testJsonUtf8Validation(ctx);
+    testDynamicJsonWireTypeValidation(ctx);
     return ctx.summary("JsonAndConvertRegression");
 }

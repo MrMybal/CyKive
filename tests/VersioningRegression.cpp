@@ -1,12 +1,16 @@
 #include "cykive/CyKive.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -545,6 +549,389 @@ void testSelfDescribingAndDiff(test::TestContext& ctx) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------------------------
+// Audit regressions: DynamicDocument reader/writer validation, UnknownFieldsBag complexity.
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+std::shared_ptr<DynamicNode> makeUIntNode(uint64_t v) {
+    auto n = std::make_shared<DynamicNode>();
+    n->wireType = WireType::VarIntUnsigned;
+    n->payload = v;
+    return n;
+}
+
+std::shared_ptr<DynamicNode> makeStructNode(TypeId typeId, SchemaVersion ver, std::vector<DynamicField> fields) {
+    auto n = std::make_shared<DynamicNode>();
+    n->wireType = WireType::Struct;
+    DynamicStructData sd;
+    sd.typeId = typeId;
+    sd.schemaVersion = ver;
+    sd.fields = std::move(fields);
+    n->payload = std::move(sd);
+    return n;
+}
+
+// Writes `doc` without checksum, replaces the first occurrence of `pattern` by `replacement`
+// (same length) and returns the tampered file, or an empty vector if the pattern is missing.
+std::vector<uint8_t> writeAndPatch(
+    const DynamicDocument& doc,
+    const std::vector<uint8_t>& pattern,
+    const std::vector<uint8_t>& replacement) {
+    WriteOptions wo;
+    wo.computeChecksum = false;
+    auto bytes = doc.writeToBytes(wo);
+    if (!bytes.isOk()) {
+        return {};
+    }
+    std::vector<uint8_t> out = bytes.value();
+    auto it = std::search(out.begin(), out.end(), pattern.begin(), pattern.end());
+    if (it == out.end()) {
+        return {};
+    }
+    std::copy(replacement.begin(), replacement.end(), it);
+    return out;
+}
+
+void testDynamicDocumentStrictReading(test::TestContext& ctx) {
+    const TypeId rootId = 0x0BADF00D12345678ULL;
+
+    // Duplicate FieldId in a struct body.
+    {
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 7, {
+            DynamicField{1, "a", makeUIntNode(5)},
+            DynamicField{0x5A5A, "b", makeUIntNode(6)}});
+        auto ok = doc.writeToBytes();
+        CYKIVE_CHECK(ctx, ok.isOk() && DynamicDocument::readFromBytes(ok.value()).isOk());
+        auto bad = writeAndPatch(doc, {0x5A, 0x5A, 0x00}, {0x01, 0x00, 0x00});
+        CYKIVE_CHECK(ctx, !bad.empty());
+        auto res = DynamicDocument::readFromBytes(bad);
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+
+    // Trailing bytes inside a struct body (fieldCount 2 -> 1 leaves the second field unread).
+    {
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 7, {
+            DynamicField{1, "a", makeUIntNode(5)},
+            DynamicField{2, "b", makeUIntNode(6)}});
+        auto bad = writeAndPatch(doc, {0x07, 0x02, 0x01, 0x00}, {0x07, 0x01, 0x01, 0x00});
+        CYKIVE_CHECK(ctx, !bad.empty());
+        auto res = DynamicDocument::readFromBytes(bad);
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+
+    // Trailing bytes inside a sequence body.
+    {
+        auto seqNode = std::make_shared<DynamicNode>();
+        seqNode->wireType = WireType::Sequence;
+        DynamicSequenceData seq;
+        seq.elemWireType = WireType::VarIntUnsigned;
+        seq.elements = {makeUIntNode(0x15), makeUIntNode(0x16)};
+        seqNode->payload = std::move(seq);
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 7, {DynamicField{1, "s", seqNode}});
+        auto bad = writeAndPatch(doc, {0x02, 0x00, 0x15, 0x16}, {0x01, 0x00, 0x15, 0x16});
+        CYKIVE_CHECK(ctx, !bad.empty());
+        auto res = DynamicDocument::readFromBytes(bad);
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+
+    // Trailing bytes inside a map body.
+    {
+        auto mapNode = std::make_shared<DynamicNode>();
+        mapNode->wireType = WireType::Map;
+        DynamicMapData md;
+        md.keyWireType = WireType::VarIntUnsigned;
+        md.valWireType = WireType::VarIntUnsigned;
+        md.entries = {DynamicMapEntry{makeUIntNode(0x21), makeUIntNode(0x31)},
+                      DynamicMapEntry{makeUIntNode(0x22), makeUIntNode(0x32)}};
+        mapNode->payload = std::move(md);
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 7, {DynamicField{1, "m", mapNode}});
+        auto bad = writeAndPatch(doc, {0x02, 0x00, 0x00, 0x21, 0x31}, {0x01, 0x00, 0x00, 0x21, 0x31});
+        CYKIVE_CHECK(ctx, !bad.empty());
+        auto res = DynamicDocument::readFromBytes(bad);
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+
+    // Trailing bytes inside a variant body (concreteTypeId zeroed, inner value left behind).
+    {
+        auto varNode = std::make_shared<DynamicNode>();
+        varNode->wireType = WireType::Variant;
+        DynamicVariantData vd;
+        vd.concreteTypeId = 0x1122334455667788ULL;
+        vd.innerWireType = WireType::VarIntUnsigned;
+        vd.value = makeUIntNode(3);
+        varNode->payload = std::move(vd);
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 7, {DynamicField{1, "v", varNode}});
+        auto bad = writeAndPatch(
+            doc,
+            {0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11},
+            {0, 0, 0, 0, 0, 0, 0, 0});
+        CYKIVE_CHECK(ctx, !bad.empty());
+        auto res = DynamicDocument::readFromBytes(bad);
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+
+    // Invalid ValueKind in an embedded schema table.
+    {
+        SchemaTable table;
+        SchemaTypeEntry te;
+        te.typeId = rootId;
+        te.typeName = "regress.Root";
+        SchemaFieldEntry fe;
+        fe.id = 0x4B4B;
+        fe.name = "x";
+        fe.wireType = WireType::VarIntUnsigned;
+        fe.valueKind = ValueKind::UInt32;
+        te.fields.push_back(fe);
+        table.types.push_back(te);
+        std::vector<uint8_t> enc = table.encode();
+        CYKIVE_CHECK(ctx, SchemaTable::decode(enc).isOk());
+        const std::vector<uint8_t> pattern{0x4B, 0x4B, 0x00, static_cast<uint8_t>(ValueKind::UInt32)};
+        auto it = std::search(enc.begin(), enc.end(), pattern.begin(), pattern.end());
+        CYKIVE_CHECK(ctx, it != enc.end());
+        if (it != enc.end()) {
+            *(it + 3) = 0xEE;
+            auto res = SchemaTable::decode(enc);
+            CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+        }
+        std::vector<uint8_t> trailing = table.encode();
+        trailing.push_back(0x00);
+        CYKIVE_CHECK(ctx, !SchemaTable::decode(trailing).isOk());
+
+        // A valid but mismatched schema hint (String on a VarInt) is dropped, not trusted.
+        DynamicDocument doc;
+        table.types[0].fields[0].valueKind = ValueKind::String;
+        doc.schema = table;
+        doc.root = makeStructNode(rootId, 1, {DynamicField{0x4B4B, "x", makeUIntNode(9)}});
+        auto bytes = doc.writeToBytes();
+        CYKIVE_CHECK(ctx, bytes.isOk());
+        if (bytes.isOk()) {
+            auto back = DynamicDocument::readFromBytes(bytes.value());
+            CYKIVE_CHECK(ctx, back.isOk());
+            if (back.isOk()) {
+                const auto& sd = std::get<DynamicStructData>(back.value().root->payload);
+                CYKIVE_CHECK(ctx, sd.fields.size() == 1 && sd.fields[0].value->valueKindHint == ValueKind::Null);
+            }
+        }
+    }
+}
+
+void testDynamicDocumentWriterValidation(test::TestContext& ctx) {
+    const TypeId rootId = 0x0BADF00D12345678ULL;
+    const auto expectRejected = [&](std::shared_ptr<DynamicNode> child) {
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 1, {DynamicField{1, "f", std::move(child)}});
+        auto res = doc.writeToBytes();
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    };
+
+    // Sequence element wire type differs from elemWireType.
+    {
+        auto seqNode = std::make_shared<DynamicNode>();
+        seqNode->wireType = WireType::Sequence;
+        DynamicSequenceData seq;
+        seq.elemWireType = WireType::Bytes;
+        seq.elements = {makeUIntNode(1)};
+        seqNode->payload = std::move(seq);
+        expectRejected(seqNode);
+    }
+    // Map value wire type differs from valWireType.
+    {
+        auto mapNode = std::make_shared<DynamicNode>();
+        mapNode->wireType = WireType::Map;
+        DynamicMapData md;
+        md.keyWireType = WireType::VarIntUnsigned;
+        md.valWireType = WireType::Fixed64;
+        md.entries = {DynamicMapEntry{makeUIntNode(1), makeUIntNode(2)}};
+        mapNode->payload = std::move(md);
+        expectRejected(mapNode);
+    }
+    // Optional inner wire type mismatch / engaged without value.
+    {
+        auto optNode = std::make_shared<DynamicNode>();
+        optNode->wireType = WireType::Optional;
+        DynamicOptionalData od;
+        od.hasValue = true;
+        od.innerWireType = WireType::VarIntSigned;
+        od.value = makeUIntNode(1);
+        optNode->payload = od;
+        expectRejected(optNode);
+        auto optEmpty = std::make_shared<DynamicNode>();
+        optEmpty->wireType = WireType::Optional;
+        od.value = nullptr;
+        optEmpty->payload = od;
+        expectRejected(optEmpty);
+    }
+    // Variant inner wire type mismatch.
+    {
+        auto varNode = std::make_shared<DynamicNode>();
+        varNode->wireType = WireType::Variant;
+        DynamicVariantData vd;
+        vd.concreteTypeId = 42;
+        vd.innerWireType = WireType::Struct;
+        vd.value = makeUIntNode(1);
+        varNode->payload = std::move(vd);
+        expectRejected(varNode);
+    }
+    // Payload alternative does not match the wire type (used to throw std::bad_variant_access).
+    {
+        auto wrong = std::make_shared<DynamicNode>();
+        wrong->wireType = WireType::VarIntUnsigned;
+        wrong->payload = 1.5;
+        expectRejected(wrong);
+    }
+    // Inconsistent ValueKind hint.
+    {
+        auto hinted = makeUIntNode(1);
+        hinted->valueKindHint = ValueKind::String;
+        expectRejected(hinted);
+    }
+    // Duplicate field ids are rejected instead of being written twice.
+    {
+        DynamicDocument doc;
+        doc.root = makeStructNode(rootId, 1, {
+            DynamicField{3, "a", makeUIntNode(1)},
+            DynamicField{3, "b", makeUIntNode(2)}});
+        auto res = doc.writeToBytes();
+        CYKIVE_CHECK(ctx, !res.isOk() && res.status().code == ErrorCode::InvalidFormat);
+    }
+    // Null child.
+    expectRejected(nullptr);
+}
+
+} // namespace
+
+namespace {
+struct RegressNamesDoc {
+    std::string title;
+    std::vector<std::string> names;
+    std::map<std::string, std::string> tags;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<RegressNamesDoc> {
+    static constexpr std::string_view kTypeName = "regress.NamesDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("title", &RegressNamesDoc::title);
+        s.template field<2>("names", &RegressNamesDoc::names);
+        s.template field<3>("tags", &RegressNamesDoc::tags);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+void testDynamicJsonStringSequenceRoundTrip(test::TestContext& ctx) {
+    // Sequence<std::string> elements / map keys carry no schema hint (base64 in JSON); the
+    // conversion must still be exact in both directions.
+    RegressNamesDoc scene;
+    scene.title = "Seq\xC3\xA9";
+    scene.names = {"alpha", "", "\xE2\x82\xAC"};
+    scene.tags = {{"k1", "v1"}, {"k2", "v2"}};
+    WriteOptions wo;
+    wo.embedSchema = true;
+    auto bin = BinaryWriter::writeDocument(scene, wo);
+    CYKIVE_CHECK(ctx, bin.isOk());
+    if (!bin.isOk()) {
+        return;
+    }
+    auto json1 = convertDynamicBinaryToJson(bin.value());
+    CYKIVE_CHECK(ctx, json1.isOk());
+    if (!json1.isOk()) {
+        return;
+    }
+    auto bin2 = convertDynamicJsonToBinary(json1.value(), {}, wo);
+    CYKIVE_CHECK(ctx, bin2.isOk());
+    if (!bin2.isOk()) {
+        return;
+    }
+    auto json2 = convertDynamicBinaryToJson(bin2.value());
+    CYKIVE_CHECK(ctx, json2.isOk() && json2.value() == json1.value());
+    auto typed = BinaryReader::readDocument<RegressNamesDoc>(bin2.value());
+    CYKIVE_CHECK(ctx, typed.isOk());
+    if (typed.isOk()) {
+        CYKIVE_CHECK(ctx, typed.value().title == scene.title);
+        CYKIVE_CHECK(ctx, typed.value().names == scene.names);
+        CYKIVE_CHECK(ctx, typed.value().tags == scene.tags);
+    }
+    // Same bytes as the typed writer produced.
+    CYKIVE_CHECK(ctx, bin2.value() == bin.value());
+}
+
+void testUnknownFieldsBagScaling(test::TestContext& ctx) {
+    // Direct API: descending ids (worst case for a sorted vector), then replacements.
+    UnknownFieldsBag bag;
+    constexpr uint32_t kCount = 65535;
+    for (uint32_t i = kCount; i >= 1; --i) {
+        UnknownField f;
+        f.id = static_cast<FieldId>(i);
+        f.wireType = WireType::VarIntUnsigned;
+        f.rawPayload = {static_cast<uint8_t>(i & 0x7Fu)};
+        bag.addOrReplace(std::move(f));
+    }
+    CYKIVE_CHECK_EQ(ctx, bag.size(), size_t{kCount});
+    UnknownField replacement;
+    replacement.id = 1234;
+    replacement.wireType = WireType::VarIntUnsigned;
+    replacement.rawPayload = {0x55};
+    bag.addOrReplace(replacement);
+    CYKIVE_CHECK_EQ(ctx, bag.size(), size_t{kCount});
+    const UnknownField* found = bag.find(1234);
+    CYKIVE_CHECK(ctx, found != nullptr && found->rawPayload == std::vector<uint8_t>{0x55});
+    CYKIVE_CHECK(ctx, bag.find(kInvalidFieldId) == nullptr);
+    // Insertion order is preserved (deterministic), sortDeterministic orders by id.
+    CYKIVE_CHECK_EQ(ctx, bag.fields.front().id, FieldId{kCount});
+    bag.sortDeterministic();
+    CYKIVE_CHECK_EQ(ctx, bag.fields.front().id, FieldId{1});
+    CYKIVE_CHECK(ctx, bag.find(1234) != nullptr && bag.find(1234)->rawPayload == std::vector<uint8_t>{0x55});
+
+    // Direct edits of the public vector stay consistent with the index.
+    bag.fields.pop_back();
+    UnknownField last;
+    last.id = static_cast<FieldId>(kCount);
+    last.wireType = WireType::VarIntUnsigned;
+    bag.addOrReplace(last);
+    CYKIVE_CHECK_EQ(ctx, bag.size(), size_t{kCount});
+    UnknownFieldsBag copy = bag;
+    CYKIVE_CHECK(ctx, copy == bag);
+    bag.clear();
+    CYKIVE_CHECK(ctx, bag.empty() && bag.find(1) == nullptr);
+
+    // Through the binary reader: a document with tens of thousands of unknown fields.
+    std::vector<DynamicField> fields;
+    constexpr uint32_t kUnknown = 40000;
+    fields.reserve(kUnknown);
+    for (uint32_t i = 0; i < kUnknown; ++i) {
+        const FieldId id = static_cast<FieldId>(65535u - i);
+        fields.push_back(DynamicField{id, "#", makeUIntNode(i)});
+    }
+    DynamicDocument doc;
+    doc.root = makeStructNode(typeIdOf<TransformV2WithBag>(), 4, std::move(fields));
+    WriteOptions nonDeterministic;
+    nonDeterministic.deterministic = false; // keep descending order on the wire
+    auto bytes = doc.writeToBytes(nonDeterministic);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    if (bytes.isOk()) {
+        auto typed = BinaryReader::readDocument<TransformV2WithBag>(bytes.value());
+        CYKIVE_CHECK(ctx, typed.isOk());
+        if (typed.isOk()) {
+            CYKIVE_CHECK_EQ(ctx, typed.value().unknown.size(), size_t{kUnknown});
+            const UnknownField* uf = typed.value().unknown.find(65535);
+            CYKIVE_CHECK(ctx, uf != nullptr && uf->wireType == WireType::VarIntUnsigned);
+        }
+    }
+}
+
+} // namespace
+
 int main() {
     cykive::test::TestContext ctx;
     testFrozenBinaryFixtures(ctx);
@@ -552,5 +939,9 @@ int main() {
     testNestedIndependentVersioning(ctx);
     testForwardCompatRoundTrip(ctx);
     testSelfDescribingAndDiff(ctx);
+    testDynamicDocumentStrictReading(ctx);
+    testDynamicDocumentWriterValidation(ctx);
+    testDynamicJsonStringSequenceRoundTrip(ctx);
+    testUnknownFieldsBagScaling(ctx);
     return ctx.summary("VersioningRegression");
 }

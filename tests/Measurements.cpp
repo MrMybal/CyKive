@@ -45,6 +45,10 @@ struct BenchEntity {
     std::vector<int32_t> tags;
 };
 
+struct BenchBulkMeshWorld {
+    std::vector<BenchEntity> entities;
+};
+
 } // namespace
 
 namespace cykive {
@@ -98,6 +102,15 @@ struct TypeSchema<BenchEntity> {
         s.template field<5>("mana", &BenchEntity::mana);
         s.template field<6>("speed", &BenchEntity::speed);
         s.template field<7>("tags", &BenchEntity::tags);
+    }
+};
+
+template <>
+struct TypeSchema<BenchBulkMeshWorld> {
+    static constexpr std::string_view kTypeName = "bench.World";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("entities", &BenchBulkMeshWorld::entities);
     }
 };
 
@@ -230,6 +243,69 @@ int main() {
         std::cout << "[Quaternion Smallest-Three (10b)] raw=16 B, packed="
                   << quatBw.byteLength() << " B (ratio="
                   << (16.0 / static_cast<double>(quatBw.byteLength())) << "x)\n";
+    }
+
+    // 5) Game save: 10k entities, reused writer/buffer (zero steady-state allocations).
+    {
+        constexpr size_t kEntities = 10000;
+        constexpr int kIters = 20;
+        std::vector<BenchEntity> world(kEntities);
+        for (size_t i = 0; i < kEntities; ++i) {
+            BenchEntity& e = world[i];
+            e.id = i;
+            e.name = "npc_" + std::to_string(i % 1000);
+            e.transform = BenchTransformV2{static_cast<double>(i), 1.0, -static_cast<double>(i), 0.0f, 0.0f, 0.0f, 1.0f, 3};
+            e.tags = {1, 2, 3};
+        }
+        BenchBulkMeshWorld save{world};
+        BinaryWriter writer;
+        std::vector<uint8_t> frame;
+        (void)writer.writeDocumentTo(frame, save);
+        const auto t0 = Clock::now();
+        for (int i = 0; i < kIters; ++i) {
+            (void)writer.writeDocumentTo(frame, save);
+        }
+        const auto t1 = Clock::now();
+        BenchBulkMeshWorld loaded;
+        const auto t2 = Clock::now();
+        for (int i = 0; i < kIters; ++i) {
+            (void)BinaryReader::readDocument(frame, loaded);
+        }
+        const auto t3 = Clock::now();
+        const double wNs = std::chrono::duration<double, std::nano>(t1 - t0).count() / (kIters * kEntities);
+        const double rNs = std::chrono::duration<double, std::nano>(t3 - t2).count() / (kIters * kEntities);
+        std::cout << "[Game save 10k entities] " << frame.size() << " B, write=" << wNs
+                  << " ns/entity, read=" << rNs << " ns/entity\n";
+
+        // Netcode: one packet per tick, header once, 1 bit per unchanged entity.
+        std::vector<BenchEntity> next(world.begin(), world.begin() + 256);
+        std::vector<BenchEntity> base = next;
+        for (size_t i = 0; i < next.size(); i += 4) {
+            next[i].transform.x += 0.25;
+        }
+        BitWriter packet;
+        packet.reserveBytes(8192);
+        constexpr int kTicks = 200;
+        const auto t4 = Clock::now();
+        for (int t = 0; t < kTicks; ++t) {
+            packet.reset();
+            DeltaCodec::writeDeltaHeader<BenchEntity>(packet);
+            for (size_t i = 0; i < next.size(); ++i) {
+                (void)DeltaCodec::writeDeltaBody(base[i], next[i], packet);
+            }
+        }
+        const auto t5 = Clock::now();
+        std::vector<BenchEntity> client = base;
+        BitReader reader(packet.buffer());
+        const auto t6 = Clock::now();
+        (void)DeltaCodec::readDeltaHeader<BenchEntity>(reader);
+        for (auto& e : client) {
+            (void)DeltaCodec::applyDeltaBody(e, reader);
+        }
+        const auto t7 = Clock::now();
+        std::cout << "[Netcode 256 entities, 64 moved] packet=" << packet.byteLength() << " B, encode="
+                  << std::chrono::duration<double, std::micro>(t5 - t4).count() / kTicks << " us/tick, apply="
+                  << std::chrono::duration<double, std::micro>(t7 - t6).count() << " us\n";
     }
 
     return 0;

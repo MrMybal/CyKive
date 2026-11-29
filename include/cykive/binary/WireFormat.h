@@ -75,6 +75,17 @@ inline void encodeFileHeader(const FileHeader& h, uint8_t out[kFileHeaderSize]) 
     return Status::ok();
 }
 
+// Encodes `value` as a LEB128 varuint into `out` (at least 10 bytes) and returns the byte count.
+[[nodiscard]] inline size_t encodeVarUInt(uint8_t* out, uint64_t value) noexcept {
+    size_t n = 0;
+    while (value >= 0x80ULL) {
+        out[n++] = static_cast<uint8_t>((value & 0x7FULL) | 0x80ULL);
+        value >>= 7U;
+    }
+    out[n++] = static_cast<uint8_t>(value);
+    return n;
+}
+
 inline void writeVarUInt(std::vector<uint8_t>& out, uint64_t value) {
     while (value >= 0x80ULL) {
         out.push_back(static_cast<uint8_t>((value & 0x7FULL) | 0x80ULL));
@@ -134,6 +145,9 @@ struct WriteOptions {
     bool embedSchema = false;
     const ICompressionCodec* compression = nullptr;
     const TypeRegistry* typeRegistry = nullptr;
+    // Maximum nesting depth while writing (guards against stack overflow on deep or cyclic
+    // shared_ptr graphs). Matches ReadLimits::maxDepth so anything written can be read back.
+    uint32_t maxDepth = 64;
 };
 
 struct ReadOptions {

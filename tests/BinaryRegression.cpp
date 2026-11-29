@@ -1,6 +1,8 @@
 #include "cykive/CyKive.h"
+#include "GoldenWireFormat.h"
 #include "TestHarness.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -8,7 +10,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -442,6 +446,282 @@ void testZeroAllocArenaAndCompression(test::TestContext& ctx) {
     }
 }
 
+// ---- Single-pass writer: byte-identical to the v0.2 encoder -------------------------------
+bool sameBytes(const std::vector<uint8_t>& a, const uint8_t* b, size_t n) {
+    return a.size() == n && std::equal(a.begin(), a.end(), b);
+}
+
+void testGoldenWireFormat(test::TestContext& ctx) {
+    using namespace golden;
+    const GoldBig big = makeGoldBig();
+
+    auto det = BinaryWriter::writeDocument(big);
+    CYKIVE_CHECK(ctx, det.isOk());
+    CYKIVE_CHECK(ctx, sameBytes(det.value(), kGoldBigDeterministic, sizeof(kGoldBigDeterministic)));
+
+    GoldShuffled sh{-3, 4, "mid"};
+    CYKIVE_CHECK(ctx, sameBytes(BinaryWriter::writeDocument(sh).value(), kGoldShuffledDeterministic,
+                                sizeof(kGoldShuffledDeterministic)));
+    WriteOptions insertion;
+    insertion.deterministic = false;
+    insertion.computeChecksum = false;
+    CYKIVE_CHECK(ctx, sameBytes(BinaryWriter::writeDocument(sh, insertion).value(), kGoldShuffledInsertionOrder,
+                                sizeof(kGoldShuffledInsertionOrder)));
+
+    WriteOptions emb;
+    emb.embedSchema = true;
+    CYKIVE_CHECK(ctx, sameBytes(BinaryWriter::writeDocument(GoldLeaf{1, "s"}, emb).value(), kGoldLeafEmbeddedSchema,
+                                sizeof(kGoldLeafEmbeddedSchema)));
+
+    RleCompressionCodec rle;
+    WriteOptions comp;
+    comp.compression = &rle;
+    CYKIVE_CHECK(ctx, sameBytes(BinaryWriter::writeDocument(big, comp).value(), kGoldBigRle, sizeof(kGoldBigRle)));
+
+    // Decoding the golden bytes and re-encoding is stable.
+    auto decoded = BinaryReader::readDocument<GoldBig>(
+        std::span<const uint8_t>(kGoldBigDeterministic, sizeof(kGoldBigDeterministic)));
+    CYKIVE_CHECK(ctx, decoded.isOk());
+    if (decoded) {
+        CYKIVE_CHECK_EQ(ctx, decoded.value().inner.s, big.inner.s);
+        CYKIVE_CHECK(ctx, decoded.value().owned != nullptr && decoded.value().owned->s == "owned");
+        CYKIVE_CHECK(ctx, decoded.value().nested.has_value() && !decoded.value().nested->has_value());
+        CYKIVE_CHECK(ctx, sameBytes(BinaryWriter::writeDocument(decoded.value()).value(), kGoldBigDeterministic,
+                                    sizeof(kGoldBigDeterministic)));
+    }
+
+    // Reusing one writer and one output buffer gives the same bytes every time.
+    BinaryWriter reusable;
+    std::vector<uint8_t> out;
+    for (int i = 0; i < 3; ++i) {
+        CYKIVE_CHECK(ctx, reusable.writeDocumentTo(out, big).isOk());
+        CYKIVE_CHECK(ctx, sameBytes(out, kGoldBigDeterministic, sizeof(kGoldBigDeterministic)));
+    }
+    std::vector<uint8_t> out2;
+    CYKIVE_CHECK(ctx, BinaryWriter::writeDocumentInto(out2, sh).isOk());
+    CYKIVE_CHECK(ctx, sameBytes(out2, kGoldShuffledDeterministic, sizeof(kGoldShuffledDeterministic)));
+}
+
+// ---- Strict reader / writer hardening -----------------------------------------------------
+struct StrSeqDoc {
+    std::vector<std::string> v;
+};
+struct PtrEnumDoc {
+    std::unique_ptr<LightKind> kind; // LightKind has no EnumSchema -> no stable TypeId
+};
+struct TreeNode {
+    int32_t value = 0;
+    std::vector<TreeNode> kids;
+};
+struct LeafHolder {
+    std::vector<golden::GoldLeaf> leaves;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<StrSeqDoc> {
+    static constexpr std::string_view kTypeName = "test.StrSeqDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) { s.template field<1>("v", &StrSeqDoc::v); }
+};
+template <>
+struct TypeSchema<PtrEnumDoc> {
+    static constexpr std::string_view kTypeName = "test.PtrEnumDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) { s.template field<1>("kind", &PtrEnumDoc::kind); }
+};
+template <>
+struct TypeSchema<TreeNode> {
+    static constexpr std::string_view kTypeName = "test.TreeNode";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("value", &TreeNode::value);
+        s.template field<2>("kids", &TreeNode::kids);
+    }
+};
+template <>
+struct TypeSchema<LeafHolder> {
+    static constexpr std::string_view kTypeName = "test.LeafHolder";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) { s.template field<1>("leaves", &LeafHolder::leaves); }
+};
+} // namespace cykive
+
+namespace {
+
+void appendVarU(std::vector<uint8_t>& b, uint64_t v) {
+    writeVarUInt(b, v);
+}
+
+// Frames a raw root struct body (version, fieldCount, fields...) as a checksummed document.
+template <typename T>
+std::vector<uint8_t> frameDocument(const std::vector<uint8_t>& structBody) {
+    std::vector<uint8_t> payload;
+    appendVarU(payload, structBody.size());
+    payload.insert(payload.end(), structBody.begin(), structBody.end());
+    FileHeader h;
+    h.flags = HeaderFlags::Deterministic | HeaderFlags::HasChecksum;
+    h.rootSchemaVersion = 1;
+    h.rootTypeId = typeIdOf<T>();
+    h.payloadSize = payload.size();
+    h.checksumXxh64 = xxh64(payload.data(), payload.size(), 0ULL);
+    std::vector<uint8_t> file(kFileHeaderSize);
+    encodeFileHeader(h, file.data());
+    file.insert(file.end(), payload.begin(), payload.end());
+    return file;
+}
+
+void testStrictReaderHardening(test::TestContext& ctx) {
+    // A ~10-byte Sequence of 10M Null elements is rejected before any allocation.
+    {
+        std::vector<uint8_t> seq;
+        appendVarU(seq, 10'000'000);
+        seq.push_back(static_cast<uint8_t>(WireType::Null));
+        std::vector<uint8_t> body = {1, 1, 1, 0, static_cast<uint8_t>(WireType::Sequence)};
+        appendVarU(body, seq.size());
+        body.insert(body.end(), seq.begin(), seq.end());
+        StrSeqDoc out;
+        Status st = BinaryReader::readDocument(frameDocument<StrSeqDoc>(body), out);
+        CYKIVE_CHECK_EQ(ctx, st.code, ErrorCode::TypeMismatch);
+    }
+    // Trailing garbage inside a Sequence block is rejected.
+    {
+        std::vector<uint8_t> seq = {1, static_cast<uint8_t>(WireType::Bytes), 1, 'a', 0xEE};
+        std::vector<uint8_t> body = {1, 1, 1, 0, static_cast<uint8_t>(WireType::Sequence)};
+        appendVarU(body, seq.size());
+        body.insert(body.end(), seq.begin(), seq.end());
+        StrSeqDoc out;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(frameDocument<StrSeqDoc>(body), out).code,
+                        ErrorCode::InvalidFormat);
+    }
+    // Duplicate FieldIds are rejected.
+    {
+        std::vector<uint8_t> body = {1, 2,
+                                     1, 0, static_cast<uint8_t>(WireType::VarIntSigned), 2,
+                                     1, 0, static_cast<uint8_t>(WireType::VarIntSigned), 4};
+        golden::GoldLeaf out;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(frameDocument<golden::GoldLeaf>(body), out).code,
+                        ErrorCode::InvalidFormat);
+    }
+    // Struct schema versions above 32 bits are rejected instead of being truncated.
+    {
+        std::vector<uint8_t> body;
+        appendVarU(body, (1ULL << 32) + 3);
+        body.push_back(0);
+        golden::GoldLeaf out;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(frameDocument<golden::GoldLeaf>(body), out).code,
+                        ErrorCode::InvalidFormat);
+    }
+    // Clearing the HasChecksum header bit no longer disables verification.
+    {
+        auto bytes = BinaryWriter::writeDocument(golden::GoldLeaf{5, "five"}).value();
+        bytes[8] = static_cast<uint8_t>(bytes[8] & ~(1U << 3));
+        bytes.back() ^= 0x01;
+        golden::GoldLeaf out;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(bytes, out).code, ErrorCode::ChecksumMismatch);
+
+        WriteOptions noSum;
+        noSum.computeChecksum = false;
+        auto unchecked = BinaryWriter::writeDocument(golden::GoldLeaf{5, "five"}, noSum).value();
+        CYKIVE_CHECK(ctx, BinaryReader::readDocument(unchecked, out).isOk());
+        ReadOptions strict;
+        strict.limits.requireChecksum = true;
+        CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(unchecked, out, strict).code, ErrorCode::ChecksumMismatch);
+    }
+    // unique_ptr to an enum without EnumSchema survives a round trip (used to come back null).
+    {
+        PtrEnumDoc doc;
+        doc.kind = std::make_unique<LightKind>(LightKind::Spot);
+        auto back = BinaryReader::readDocument<PtrEnumDoc>(BinaryWriter::writeDocument(doc).value());
+        CYKIVE_CHECK(ctx, back.isOk());
+        CYKIVE_CHECK(ctx, back && back.value().kind != nullptr && *back.value().kind == LightKind::Spot);
+    }
+    // The writer enforces a depth limit (no stack overflow on very deep graphs).
+    {
+        auto makeChain = [](int depth) {
+            TreeNode root;
+            TreeNode* cur = &root;
+            for (int i = 0; i < depth; ++i) {
+                cur->kids.emplace_back();
+                cur = &cur->kids.back();
+                cur->value = i;
+            }
+            return root;
+        };
+        auto deep = BinaryWriter::writeDocument(makeChain(200));
+        CYKIVE_CHECK_EQ(ctx, deep.status().code, ErrorCode::DepthLimitExceeded);
+        auto shallow = BinaryWriter::writeDocument(makeChain(10));
+        CYKIVE_CHECK(ctx, shallow.isOk());
+        CYKIVE_CHECK(ctx, BinaryReader::readDocument<TreeNode>(shallow.value()).isOk());
+    }
+    // Error paths are still reported precisely (built lazily while unwinding).
+    {
+        LeafHolder h;
+        for (int i = 0; i < 5; ++i) h.leaves.push_back(golden::GoldLeaf{i, i == 3 ? std::string(100, 'x') : "ok"});
+        ReadOptions tight;
+        tight.limits.maxStringBytes = 50;
+        LeafHolder out;
+        Status st = BinaryReader::readDocument(BinaryWriter::writeDocument(h).value(), out, tight);
+        CYKIVE_CHECK_EQ(ctx, st.code, ErrorCode::LimitExceeded);
+        CYKIVE_CHECK_EQ(ctx, st.path, std::string("leaves[3].s"));
+    }
+}
+
+// ---- Zero-copy views ---------------------------------------------------------------------
+struct ViewDoc {
+    std::string_view name;
+    std::span<const uint8_t> pixels;
+    int32_t frame = 0;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<ViewDoc> {
+    static constexpr std::string_view kTypeName = "test.ViewDoc";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("name", &ViewDoc::name);
+        s.template field<2>("pixels", &ViewDoc::pixels);
+        s.template field<3>("frame", &ViewDoc::frame);
+    }
+};
+} // namespace cykive
+
+namespace {
+
+void testZeroCopyViews(test::TestContext& ctx) {
+    const std::string name = "atlas_main";
+    const std::vector<uint8_t> pixels(300, 0xAB);
+    ViewDoc doc{name, pixels, 42};
+    auto bytes = BinaryWriter::writeDocument(doc);
+    CYKIVE_CHECK(ctx, bytes.isOk());
+    const std::vector<uint8_t>& buf = bytes.value();
+    ViewDoc out;
+    CYKIVE_CHECK(ctx, BinaryReader::readDocument(buf, out).isOk());
+    CYKIVE_CHECK(ctx, out.name == name);
+    CYKIVE_CHECK_EQ(ctx, out.pixels.size(), pixels.size());
+    CYKIVE_CHECK(ctx, std::equal(out.pixels.begin(), out.pixels.end(), pixels.begin()));
+    CYKIVE_CHECK_EQ(ctx, out.frame, 42);
+    // Views point into the document buffer itself (no copy).
+    const auto* lo = buf.data();
+    const auto* hi = buf.data() + buf.size();
+    CYKIVE_CHECK(ctx, reinterpret_cast<const uint8_t*>(out.name.data()) >= lo &&
+                          reinterpret_cast<const uint8_t*>(out.name.data()) < hi);
+    CYKIVE_CHECK(ctx, out.pixels.data() >= lo && out.pixels.data() < hi);
+
+    // A compressed document is decoded into a temporary buffer: views are refused.
+    RleCompressionCodec rle;
+    WriteOptions comp;
+    comp.compression = &rle;
+    ReadOptions ro;
+    ro.compression = &rle;
+    ViewDoc fromCompressed;
+    CYKIVE_CHECK_EQ(ctx, BinaryReader::readDocument(BinaryWriter::writeDocument(doc, comp).value(), fromCompressed, ro).code,
+                    ErrorCode::InvalidArgument);
+}
+
 } // namespace
 
 int main() {
@@ -450,5 +730,8 @@ int main() {
     testBitExactDeterminism(ctx);
     testAutoEvolutionAndForwardCompat(ctx);
     testZeroAllocArenaAndCompression(ctx);
+    testGoldenWireFormat(ctx);
+    testStrictReaderHardening(ctx);
+    testZeroCopyViews(ctx);
     return ctx.summary("BinaryRegression");
 }

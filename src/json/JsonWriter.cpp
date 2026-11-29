@@ -3,7 +3,9 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace cykive {
 
@@ -91,12 +93,73 @@ Result<std::vector<uint8_t>> decodeBase64(std::string_view encoded) {
     return out;
 }
 
+size_t utf8SequenceLengthAt(std::string_view sv, size_t i) noexcept {
+    const auto byteAt = [&](size_t k) noexcept { return static_cast<unsigned char>(sv[k]); };
+    const unsigned char c0 = byteAt(i);
+    if (c0 < 0x80U) {
+        return 1;
+    }
+    size_t len = 0;
+    unsigned char lo = 0x80U;
+    unsigned char hi = 0xBFU;
+    if (c0 >= 0xC2U && c0 <= 0xDFU) {
+        len = 2;
+    } else if (c0 == 0xE0U) {
+        len = 3;
+        lo = 0xA0U; // reject overlong
+    } else if ((c0 >= 0xE1U && c0 <= 0xECU) || c0 == 0xEEU || c0 == 0xEFU) {
+        len = 3;
+    } else if (c0 == 0xEDU) {
+        len = 3;
+        hi = 0x9FU; // reject UTF-16 surrogates U+D800..U+DFFF
+    } else if (c0 == 0xF0U) {
+        len = 4;
+        lo = 0x90U; // reject overlong
+    } else if (c0 >= 0xF1U && c0 <= 0xF3U) {
+        len = 4;
+    } else if (c0 == 0xF4U) {
+        len = 4;
+        hi = 0x8FU; // reject > U+10FFFF
+    } else {
+        return 0; // 0x80..0xC1 (continuation / overlong lead) and 0xF5..0xFF
+    }
+    if (len > sv.size() - i) {
+        return 0;
+    }
+    const unsigned char c1 = byteAt(i + 1);
+    if (c1 < lo || c1 > hi) {
+        return 0;
+    }
+    for (size_t k = 2; k < len; ++k) {
+        const unsigned char ck = byteAt(i + k);
+        if (ck < 0x80U || ck > 0xBFU) {
+            return 0;
+        }
+    }
+    return len;
+}
+
 namespace {
 
+// Escapes a string for JSON output. Ill-formed UTF-8 can never be emitted as JSON text; typed
+// writers reject it beforehand (JsonWriter::writeValue), and this low-level formatter replaces
+// each ill-formed byte with U+FFFD so formatJson always produces valid UTF-8 JSON.
 void appendEscapedString(std::string& out, std::string_view sv) {
     out.push_back('"');
-    for (char ch : sv) {
-        const unsigned char c = static_cast<unsigned char>(ch);
+    for (size_t i = 0; i < sv.size();) {
+        const unsigned char c = static_cast<unsigned char>(sv[i]);
+        if (c >= 0x80U) {
+            const size_t len = utf8SequenceLengthAt(sv, i);
+            if (len == 0) {
+                out.append("\xEF\xBF\xBD"); // U+FFFD replacement character
+                ++i;
+            } else {
+                out.append(sv.substr(i, len));
+                i += len;
+            }
+            continue;
+        }
+        ++i;
         switch (c) {
             case '"': out.append("\\\""); break;
             case '\\': out.append("\\\\"); break;
@@ -201,6 +264,34 @@ void formatValueImpl(const JsonValue& val, int depth, const JsonWriteOptions& op
 }
 
 } // namespace
+
+bool isValidUtf8(std::string_view text) noexcept {
+    const size_t n = text.size();
+    for (size_t i = 0; i < n;) {
+        // ASCII fast path: 8 bytes at a time while no byte has its high bit set.
+        while (n - i >= 8) {
+            uint64_t word = 0;
+            std::memcpy(&word, text.data() + i, sizeof word);
+            if ((word & 0x8080808080808080ULL) != 0) {
+                break;
+            }
+            i += 8;
+        }
+        if (i >= n) {
+            break;
+        }
+        if (static_cast<unsigned char>(text[i]) < 0x80U) {
+            ++i;
+            continue;
+        }
+        const size_t len = utf8SequenceLengthAt(text, i);
+        if (len == 0) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
 
 std::string JsonWriter::formatJson(const JsonValue& value, const JsonWriteOptions& options) {
     std::string out;
