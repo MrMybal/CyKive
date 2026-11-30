@@ -24,6 +24,14 @@ if(CYKIVE_WITH_ZSTD)
     endif()
 endif()
 
+# The CySkalyr schema adapter (CyKive::CySkalyr) is exported only when CyKive was built with
+# CYKIVE_WITH_CYSKALYR=ON; CySkalyr (and, through it, CySokl) is then a dependency of the package.
+set(CYKIVE_WITH_CYSKALYR @CYKIVE_WITH_CYSKALYR@)
+if(CYKIVE_WITH_CYSKALYR)
+    include(CMakeFindDependencyMacro)
+    find_dependency(CySkalyr 0.6 CONFIG)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/CyKiveTargets.cmake")
 
 check_required_components(CyKive)
