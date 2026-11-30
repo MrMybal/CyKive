@@ -164,7 +164,7 @@ CySkalyr / CySokl DLLs), `build/install-linux`, `build/install-linux-shared` and
 `build/install-android-arm64-v8a`. CyKive itself is static in all of them
 (`python scripts/install_prefixes.py` rebuilds them; an official prefix is never deleted: each is
 installed beside it, verified with `tests/consumer/CySkalyrAdapter`, then copied over file by file).
-A CyKive built without the option neither needs nor looks for CySkalyr. The package asks for CySkalyr 0.6 or any later 0.x (validated against 0.6.0 and 0.7.0); a shared CySkalyr 0.7+ on Linux needs no `LD_LIBRARY_PATH` (its library carries a run path to CySokl). The CySkalyr target
+A CyKive built without the option neither needs nor looks for CySkalyr. The package asks for CySkalyr 0.6 or any later 0.x (validated against 0.6.0, 0.7.0 and 0.8.0); a shared CySkalyr 0.7+ on Linux needs no `LD_LIBRARY_PATH` (its library carries a run path to CySokl). The CySkalyr target
 propagates `-ffp-contract=off` to GCC / Clang consumers (harmless for serialization).
 
 **Format rules** (permanent once a library has written a file):
