@@ -99,11 +99,12 @@ def windows_variant(name: str, deps_name: str, shared: bool) -> str:
 
 
 def linux_variant(name: str, deps_name: str, shared: bool) -> str:
+    # No LD_LIBRARY_PATH even for the shared packages: since CySkalyr 0.7.0, libcyskalyr.so carries
+    # a run path to its CySokl, and CMake gives the consumer a run path to libcyskalyr.so.
     distro = ci.wsl_distro() if ci.IS_WINDOWS else None
     sk, so = deps(deps_name)
     staging = fresh_staging(name)
     path = ci.to_wsl_path if ci.IS_WINDOWS else (lambda p: p.as_posix())
-    lib_path = f"{path(sk)}/lib:{path(so)}/lib" if shared else ""
     script = f"""set -e
 B=$HOME/cykive-prefix/{name}
 rm -rf "$B"
@@ -112,7 +113,7 @@ cmake --build $B/build
 cmake --install $B/build --prefix {path(staging)} >/dev/null
 cmake -S {path(CONSUMER)} -B $B/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH={path(staging)};{path(sk)};{path(so)}" >/dev/null
 cmake --build $B/consumer
-LD_LIBRARY_PATH={lib_path} $B/consumer/cykive_cyskalyr_consumer
+env -u LD_LIBRARY_PATH $B/consumer/cykive_cyskalyr_consumer
 """
     if ci.IS_WINDOWS:
         if not distro:
