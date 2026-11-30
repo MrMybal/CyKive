@@ -5,7 +5,7 @@
 namespace cykive {
 
 inline constexpr uint32_t kVersionMajor = 0;
-inline constexpr uint32_t kVersionMinor = 2;
+inline constexpr uint32_t kVersionMinor = 3;
 inline constexpr uint32_t kVersionPatch = 0;
 inline constexpr uint8_t kWireFormatVersion = 1;
 
