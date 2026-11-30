@@ -1,4 +1,4 @@
-# CyKive 0.2.0
+# CyKive 0.3.0
 
 [English](VERSION.md)
 
@@ -9,9 +9,15 @@
 - Sérialisation binaire, évolution des schémas, conservation des champs inconnus et migrations explicites chaînées.
 - JSON/JSONC, conversions typées et dynamiques, réflexion à l'exécution, flux de bits et deltas récursifs.
 - CLI et exemples optionnels, avec cibles CMake exportées.
-- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.2.0** du produit.
+- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.3.0** du produit.
 
 Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`. Il est indépendant de la version de la bibliothèque et du `TypeSchema<T>::kVersion` de chaque application. Gardez stables les noms des types persistants et les identifiants des champs.
+
+## 0.3.0 : adaptateur de schémas CySkalyr
+
+- Cible optionnelle `CyKive::CySkalyr` (`CYKIVE_WITH_CYSKALYR=ON`) : `<cykive/reflect/CySkalyrAdapters.h>` contient les spécialisations canoniques de `cykive::TypeSchema` pour les types mathématiques de CySkalyr 0.6, les seules autorisées dans Cyngine. Lot 0 : `CySkalyr.DVec3`, `CySkalyr.DQuat`, `CySkalyr.SectorCoord` (version 1 ; noms tirés de `cysokl::typeName<T>()` ; valeurs par défaut tirées de `T{}` ; pleine précision, sans conversion d'unités ni de repère). Voir `docs/ConsumerHandoff.md`, section 3.7.
+- Le paquet installé exporte l'adaptateur et appelle `find_dependency(CySkalyr 0.6)` uniquement s'il a été construit avec l'option ; un CyKive construit sans elle ne demande ni ne cherche CySkalyr. `scripts/install_prefixes.py` installe l'adaptateur dans `build/install`, `install-shared`, `install-linux`, `install-linux-shared` et `install-android-arm64-v8a`.
+- Validé avec MSVC (Release, Debug + ASan contre CySokl et CySkalyr compilés depuis leur dernier commit), Clang (Windows, Linux), GCC 13 (Release, ASan + UBSan), le build portable (MSVC, GCC, Clang) et sur un Meta Quest 3, avec les mêmes octets figés partout.
 
 ## 0.2.0 : performances à l'exécution et durcissement
 

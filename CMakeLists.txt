@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CyKive
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Standalone C++20 serialization, eternal versioning, and reflection library"
     LANGUAGES CXX
 )
@@ -20,6 +20,8 @@ option(CYKIVE_FORCE_PORTABLE_ENDIAN "Test-only: disable little-endian memcpy fas
 # Optional compression codecs (external libraries; the core libraries never depend on them)
 option(CYKIVE_WITH_LZ4 "Build the optional CyKive::Lz4 codec target (requires liblz4)" OFF)
 option(CYKIVE_WITH_ZSTD "Build the optional CyKive::Zstd codec target (requires libzstd)" OFF)
+# Optional CySkalyr schema adapter (canonical TypeSchema specializations for cyskalyr:: maths types)
+option(CYKIVE_WITH_CYSKALYR "Build the optional CyKive::CySkalyr schema adapter target (requires CySkalyr 0.6)" OFF)
 option(CYKIVE_BUILD_BENCHMARKS "Build the game-oriented benchmark (bench/GameBench.cpp)" OFF)
 option(CYKIVE_BUILD_LIBFUZZER "Build the libFuzzer target (Clang only)" OFF)
 if(CYKIVE_BUILD_LIBFUZZER)
@@ -173,6 +175,25 @@ endif()
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
+# Optional CySkalyr schema adapter: CyKive::CySkalyr (opt-in, header-only)
+# include/cykive/reflect/CySkalyrAdapters.h is the only place allowed to specialize
+# cykive::TypeSchema for a cyskalyr:: type.
+# ---------------------------------------------------------------------------
+if(CYKIVE_WITH_CYSKALYR)
+    find_package(CySkalyr 0.6 CONFIG REQUIRED) # finds CySokl through find_dependency
+    add_library(cykive_cyskalyr INTERFACE)
+    add_library(CyKive::CySkalyr ALIAS cykive_cyskalyr)
+    target_link_libraries(cykive_cyskalyr INTERFACE cykive_core CySkalyr::CySkalyr)
+    target_compile_definitions(cykive_cyskalyr INTERFACE CYKIVE_HAS_CYSKALYR=1)
+    set_target_properties(cykive_cyskalyr PROPERTIES EXPORT_NAME CySkalyr)
+    # Exported only in this configuration; CyKiveConfig.cmake then finds CySkalyr again.
+    install(TARGETS cykive_cyskalyr EXPORT CyKiveTargets)
+endif()
+# ---------------------------------------------------------------------------
+# End optional CySkalyr schema adapter
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
 # CLI (opt-in)
 # ---------------------------------------------------------------------------
 if(CYKIVE_BUILD_CLI)
@@ -216,6 +237,14 @@ if(CYKIVE_BUILD_TESTS AND (CYKIVE_WITH_LZ4 OR CYKIVE_WITH_ZSTD))
     if(CYKIVE_WITH_ZSTD)
         target_link_libraries(cykive_compression_codecs PRIVATE CyKive::Zstd)
     endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Optional CySkalyr schema adapter (tests)
+# ---------------------------------------------------------------------------
+if(CYKIVE_BUILD_TESTS AND CYKIVE_WITH_CYSKALYR)
+    cykive_add_test(cykive_cyskalyr_adapters tests/CySkalyrAdaptersRegression.cpp)
+    target_link_libraries(cykive_cyskalyr_adapters PRIVATE CyKive::CySkalyr)
 endif()
 
 # ---------------------------------------------------------------------------

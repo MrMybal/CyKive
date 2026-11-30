@@ -1,4 +1,4 @@
-# CyKive 0.2.0
+# CyKive 0.3.0
 
 [Français](VERSION.fr.md)
 
@@ -9,9 +9,15 @@
 - Binary serialization, schema evolution, unknown-field retention and explicit migration chains.
 - JSON/JSONC, typed and dynamic conversion, runtime reflection, bitstreams and recursive deltas.
 - Optional CLI and examples, with exported CMake targets.
-- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.2.0** product version.
+- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.3.0** product version.
 
 The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separate from the library version and each application's `TypeSchema<T>::kVersion`. Keep persistent type names and field IDs stable.
+
+## 0.3.0: CySkalyr schema adapter
+
+- Optional `CyKive::CySkalyr` target (`CYKIVE_WITH_CYSKALYR=ON`): `<cykive/reflect/CySkalyrAdapters.h>` holds the canonical `cykive::TypeSchema` specializations of CySkalyr 0.6 maths types, the only ones allowed in Cyngine. Lot 0: `CySkalyr.DVec3`, `CySkalyr.DQuat`, `CySkalyr.SectorCoord` (version 1; names from `cysokl::typeName<T>()`; field defaults from `T{}`; full precision, no unit or frame conversion). See `docs/ConsumerHandoff.md`, section 3.7.
+- The installed package exports the adapter and calls `find_dependency(CySkalyr 0.6)` only when it was built with the option; a CyKive without it neither needs nor looks for CySkalyr. `scripts/install_prefixes.py` installs the adapter into `build/install`, `install-shared`, `install-linux`, `install-linux-shared` and `install-android-arm64-v8a`.
+- Validated with MSVC (Release, Debug + ASan against CySokl / CySkalyr built from their last commit), Clang (Windows, Linux), GCC 13 (Release, ASan + UBSan), the portable-endian build (MSVC, GCC, Clang) and on a Meta Quest 3, with the same frozen bytes everywhere.
 
 ## 0.2.0: runtime performance and hardening
 

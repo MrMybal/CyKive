@@ -15,6 +15,16 @@ Runs every configuration whose toolchain is available on this machine and prints
   fuzz           long property-fuzz run on the host-release build
   libfuzzer      Clang libFuzzer target, time-boxed
   install        scripts/validate.py install + find_package consumer check
+  cyskalyr       CYKIVE_WITH_CYSKALYR=ON, Release, against the installed sibling packages
+                 (../CySkalyr/build/install[-linux], ../CySokl/build/install[-linux])
+  cyskalyr-asan  CYKIVE_WITH_CYSKALYR=ON, Debug + ASan; on Windows CySokl and CySkalyr are
+                 built from the sibling sources into build/deps/ (their installs are Release only)
+  cyskalyr-portable  CYKIVE_WITH_CYSKALYR=ON with CYKIVE_FORCE_PORTABLE_ENDIAN
+  cyskalyr-clang CYKIVE_WITH_CYSKALYR=ON with Clang (Windows: against the MSVC Release packages)
+  cyskalyr-install  install with the adapter, then build (warnings as errors) and run the consumer
+                 tests/consumer/CySkalyrAdapter against the installed package
+  (wsl-gcc also runs Clang, and with the Linux sibling packages the adapter under GCC Release,
+   ASan+UBSan and portable endian and Clang Release and portable endian; android builds it too)
 
 Usage: python scripts/ci.py [--only a,b] [--skip a,b] [--fuzz-iterations N] [--libfuzzer-seconds S]
 Build trees go to build/ci-<name>. Exit code is non-zero if any executed step failed.
@@ -174,6 +184,37 @@ ctest --test-dir $B/gcc-rel --output-on-failure | grep 'tests passed'
 cmake -S {src} -B $B/gcc-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCYKIVE_BUILD_TESTS=ON -DCYKIVE_SANITIZE_ADDRESS=ON $codecs >/dev/null
 cmake --build $B/gcc-asan 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir $B/gcc-asan --output-on-failure | grep 'tests passed'
+SK={to_wsl_path(CYNGINE / "CySkalyr" / "build" / "install-linux")}
+SO={to_wsl_path(CYNGINE / "CySokl" / "build" / "install-linux")}
+if [ -d "$SK/lib/cmake" ] && [ -d "$SO/lib/cmake" ]; then
+  cmake -S {src} -B $B/gcc-sk-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_TESTS=ON -DCYKIVE_WITH_CYSKALYR=ON "-DCMAKE_PREFIX_PATH=$SK;$SO" >/dev/null
+  cmake --build $B/gcc-sk-rel 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
+  test -x $B/gcc-sk-rel/cykive_cyskalyr_adapters
+  ctest --test-dir $B/gcc-sk-rel --output-on-failure | grep 'tests passed' | sed 's/$/ [CySkalyr adapter]/'
+  cmake -S {src} -B $B/gcc-sk-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCYKIVE_BUILD_TESTS=ON -DCYKIVE_SANITIZE_ADDRESS=ON -DCYKIVE_WITH_CYSKALYR=ON "-DCMAKE_PREFIX_PATH=$SK;$SO" >/dev/null
+  cmake --build $B/gcc-sk-asan 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
+  test -x $B/gcc-sk-asan/cykive_cyskalyr_adapters
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir $B/gcc-sk-asan --output-on-failure | grep 'tests passed' | sed 's/$/ [CySkalyr adapter, ASan+UBSan]/'
+  cmake -S {src} -B $B/gcc-sk-portable -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYKIVE_BUILD_TESTS=ON -DCYKIVE_FORCE_PORTABLE_ENDIAN=ON -DCYKIVE_WITH_CYSKALYR=ON "-DCMAKE_PREFIX_PATH=$SK;$SO" >/dev/null
+  cmake --build $B/gcc-sk-portable 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
+  test -x $B/gcc-sk-portable/cykive_cyskalyr_adapters
+  ctest --test-dir $B/gcc-sk-portable --output-on-failure | grep 'tests passed' | sed 's/$/ [CySkalyr adapter, portable endian]/'
+fi
+CLANG=$(command -v clang++-18 || command -v clang++ || true)
+if [ -n "$CLANG" ]; then
+  cmake -S {src} -B $B/clang-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=$CLANG {' '.join(ALL_OPTIONS)} >/dev/null
+  cmake --build $B/clang-rel 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
+  ctest --test-dir $B/clang-rel --output-on-failure | grep 'tests passed' | sed 's/$/ [Clang]/'
+  if [ -d "$SK/lib/cmake" ] && [ -d "$SO/lib/cmake" ]; then
+    for mode in rel portable; do
+      extra=""; [ $mode = portable ] && extra="-DCYKIVE_FORCE_PORTABLE_ENDIAN=ON"
+      cmake -S {src} -B $B/clang-sk-$mode -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=$CLANG -DCYKIVE_BUILD_TESTS=ON $extra -DCYKIVE_WITH_CYSKALYR=ON "-DCMAKE_PREFIX_PATH=$SK;$SO" >/dev/null
+      cmake --build $B/clang-sk-$mode 2>&1 | grep -E 'warning:' | sort -u >> $B/warn.txt || true
+      test -x $B/clang-sk-$mode/cykive_cyskalyr_adapters
+      ctest --test-dir $B/clang-sk-$mode --output-on-failure | grep 'tests passed' | sed "s/$/ [Clang, CySkalyr adapter, $mode]/"
+    done
+  fi
+fi
 cat $B/warn.txt
 """
     BUILD.mkdir(exist_ok=True)
@@ -221,10 +262,18 @@ def step_android() -> str:
     if ndk is None:
         raise Skip("Android NDK not found")
     toolchain = (ndk / "build" / "cmake" / "android.toolchain.cmake").as_posix()
+    adapter: list[str] = []
+    sk = sibling_prefix("CySkalyr", "install-android-arm64-v8a")
+    so = sibling_prefix("CySokl", "install-android-arm64-v8a")
+    if sk is not None and so is not None:
+        # The NDK toolchain restricts package searches to its sysroot: point at the configs.
+        adapter = ["-DCYKIVE_WITH_CYSKALYR=ON", f"-DCySkalyr_DIR={(sk / 'lib' / 'cmake' / 'CySkalyr').as_posix()}",
+                   f"-DCySokl_DIR={(so / 'lib' / 'cmake' / 'CySokl').as_posix()}"]
     cmake_build_test("android", [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", "-DANDROID_ABI=arm64-v8a",
-                                 "-DANDROID_PLATFORM=android-28", "-DCMAKE_BUILD_TYPE=Release", *ALL_OPTIONS],
+                                 "-DANDROID_PLATFORM=android-28", "-DCMAKE_BUILD_TYPE=Release", *ALL_OPTIONS, *adapter],
                      test=False)
-    return f"arm64-v8a built with NDK {ndk.name} (not executed)"
+    extra = " + CySkalyr adapter" if adapter else ""
+    return f"arm64-v8a built with NDK {ndk.name}{extra} (not executed)"
 
 
 ANDROID_TESTS = [
@@ -261,16 +310,19 @@ def step_android_device(serial: str) -> str:
     remote = "/data/local/tmp/cykive-ci"
     model = run([*base, "shell", "getprop", "ro.product.model"]).strip()
     run([*base, "shell", "mkdir", "-p", remote])
+    tests = list(ANDROID_TESTS)
+    if (bdir / "cykive_cyskalyr_adapters").exists():
+        tests.append("cykive_cyskalyr_adapters")
     try:
-        for t in ANDROID_TESTS:
+        for t in tests:
             run([*base, "push", str(bdir / t), f"{remote}/{t}"])
-        script = f"cd {remote} && chmod 755 cykive_* && fails=0 && for t in {' '.join(ANDROID_TESTS)}; do "                  f"./$t >/dev/null 2>&1 || {{ echo FAILED $t; fails=1; }}; done; echo DONE $fails"
+        script = f"cd {remote} && chmod 755 cykive_* && fails=0 && for t in {' '.join(tests)}; do "                  f"./$t >/dev/null 2>&1 || {{ echo FAILED $t; fails=1; }}; done; echo DONE $fails"
         out = run([*base, "shell", script])
     finally:
         subprocess.run([*base, "shell", "rm", "-rf", remote], capture_output=True)
     if "DONE 0" not in out:
         raise RuntimeError(out.strip())
-    return f"{len(ANDROID_TESTS)} test programs passed on {model} ({dev})"
+    return f"{len(tests)} test programs passed on {model} ({dev})"
 
 
 def step_fuzz(iterations: int) -> str:
@@ -311,6 +363,148 @@ def step_install() -> str:
     return "install + consumer OK"
 
 
+# ---- CySkalyr schema adapter (CYKIVE_WITH_CYSKALYR) ------------------------------------------
+CYNGINE = ROOT.parent
+HOST_PREFIX = "install" if IS_WINDOWS else "install-linux"
+
+
+def sibling_prefix(repo: str, name: str) -> Path | None:
+    prefix = CYNGINE / repo / "build" / name
+    return prefix if (prefix / "lib" / "cmake").exists() else None
+
+
+def cyskalyr_prefix_options(name: str = HOST_PREFIX) -> list[str]:
+    sk = sibling_prefix("CySkalyr", name)
+    so = sibling_prefix("CySokl", name)
+    if sk is None or so is None:
+        raise Skip(f"sibling CySkalyr/CySokl packages build/{name} not found")
+    return ["-DCYKIVE_WITH_CYSKALYR=ON", f"-DCMAKE_PREFIX_PATH={sk.as_posix()};{so.as_posix()}"]
+
+
+def git_head(repo: Path) -> str:
+    res = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise Skip(f"{repo} is not a git checkout")
+    return res.stdout.strip()
+
+
+def export_head(repo: Path, dest: Path) -> None:
+    """Copies the files of the last commit of `repo` (git archive: read-only for the repository,
+    ignores its working tree) into `dest`."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    archive = dest.parent / f"{dest.name}.tar"
+    with open(archive, "wb") as out:
+        res = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "HEAD"], stdout=out)
+    if res.returncode != 0:
+        raise RuntimeError(f"git archive failed for {repo}")
+    import tarfile
+    with tarfile.open(archive) as tar:
+        tar.extractall(dest, filter="data")
+    archive.unlink()
+
+
+def build_cyskalyr_deps(variant: str, build_type: str, asan: bool, compiler: str | None = None) -> Path:
+    """Builds CySokl, then CySkalyr, from the LAST COMMIT of the sibling checkouts (not their working
+    trees) into build/deps/<variant>/ and returns the install prefix. Nothing is written inside the
+    CySokl / CySkalyr checkouts."""
+    repos = {repo: CYNGINE / repo for repo in ("CySokl", "CySkalyr")}
+    for repo, src in repos.items():
+        if not (src / "CMakeLists.txt").exists():
+            raise Skip(f"{repo} sources not found at {src}")
+    base = BUILD / "deps" / variant
+    prefix = base / "install"
+    fingerprint = f"{build_type} asan={asan} compiler={compiler} " + " ".join(
+        f"{repo}@{git_head(src)}" for repo, src in repos.items())
+    stamp = base / "stamp.txt"
+    if stamp.exists() and stamp.read_text(encoding="utf-8") == fingerprint and (prefix / "lib" / "cmake").exists():
+        return prefix
+    if prefix.exists():
+        shutil.rmtree(prefix)  # private to this build tree, never an official prefix
+    for repo, repo_dir in repos.items():
+        tag = repo.upper()
+        src = base / f"{repo.lower()}-src"
+        export_head(repo_dir, src)
+        bdir = base / f"{repo.lower()}-build"
+        if bdir.exists():
+            shutil.rmtree(bdir)
+        cfg = ["cmake", "-S", str(src), "-B", str(bdir), "-G", "Ninja", f"-DCMAKE_BUILD_TYPE={build_type}",
+               f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}", f"-D{tag}_BUILD_TESTS=OFF", f"-D{tag}_BUILD_EXAMPLES=OFF",
+               f"-D{tag}_BUILD_MEASUREMENTS=OFF", f"-D{tag}_INSTALL=ON", f"-D{tag}_SANITIZE_ADDRESS={'ON' if asan else 'OFF'}"]
+        if compiler:
+            cfg.append(f"-DCMAKE_CXX_COMPILER={compiler}")
+        run(cfg, env_msvc=IS_WINDOWS)
+        run(["cmake", "--build", str(bdir)], env_msvc=IS_WINDOWS)
+        run(["cmake", "--install", str(bdir), "--prefix", str(prefix)], env_msvc=IS_WINDOWS)
+    stamp.write_text(fingerprint, encoding="utf-8")
+    return prefix
+
+
+def require_adapter_test(summary: str, bdir: Path) -> str:
+    exe = bdir / ("cykive_cyskalyr_adapters.exe" if IS_WINDOWS else "cykive_cyskalyr_adapters")
+    if not exe.exists():
+        raise RuntimeError("the CySkalyr adapter test was not built")
+    return summary + " (incl. cykive_cyskalyr_adapters)"
+
+
+def step_cyskalyr() -> str:
+    opts = cyskalyr_prefix_options()
+    return require_adapter_test(cmake_build_test("cyskalyr", ["-DCMAKE_BUILD_TYPE=Release", *ALL_OPTIONS, *opts]),
+                                BUILD / "ci-cyskalyr")
+
+
+def step_cyskalyr_asan() -> str:
+    if IS_WINDOWS:
+        # MSVC: a Debug + ASan executable cannot link the Release packages (CRT, annotations).
+        prefix = build_cyskalyr_deps("msvc-debug-asan", "Debug", True)
+        opts = ["-DCYKIVE_WITH_CYSKALYR=ON", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()}"]
+    else:
+        opts = cyskalyr_prefix_options()
+    summary = cmake_build_test("cyskalyr-asan", ["-DCMAKE_BUILD_TYPE=Debug", "-DCYKIVE_BUILD_TESTS=ON",
+                                                 "-DCYKIVE_SANITIZE_ADDRESS=ON", *opts])
+    return require_adapter_test(summary, BUILD / "ci-cyskalyr-asan")
+
+
+def step_cyskalyr_portable() -> str:
+    opts = cyskalyr_prefix_options()
+    summary = cmake_build_test("cyskalyr-portable", ["-DCMAKE_BUILD_TYPE=Release", "-DCYKIVE_BUILD_TESTS=ON",
+                                                     "-DCYKIVE_FORCE_PORTABLE_ENDIAN=ON", *opts])
+    return require_adapter_test(summary, BUILD / "ci-cyskalyr-portable")
+
+
+def step_cyskalyr_clang() -> str:
+    clang = find_clang()
+    if not clang:
+        raise Skip("clang++ not found")
+    opts = cyskalyr_prefix_options()
+    summary = cmake_build_test("cyskalyr-clang", ["-DCMAKE_BUILD_TYPE=Release", "-DCYKIVE_BUILD_TESTS=ON", *opts],
+                               compiler=clang)
+    return require_adapter_test(summary, BUILD / "ci-cyskalyr-clang")
+
+
+def step_cyskalyr_install() -> str:
+    """Installs CyKive with the adapter into a scratch prefix and builds + runs the consumer."""
+    opts = cyskalyr_prefix_options()
+    prefix_path = opts[1].split("=", 1)[1]
+    bdir = BUILD / "ci-cyskalyr-install"
+    prefix = BUILD / "ci-cyskalyr-install-prefix"
+    if prefix.exists():
+        shutil.rmtree(prefix)
+    run(["cmake", "-S", str(ROOT), "-B", str(bdir), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *opts],
+        env_msvc=IS_WINDOWS)
+    run(["cmake", "--build", str(bdir)], env_msvc=IS_WINDOWS)
+    run(["cmake", "--install", str(bdir), "--prefix", str(prefix)], env_msvc=IS_WINDOWS)
+    cdir = BUILD / "ci-cyskalyr-consumer"
+    run(["cmake", "-S", str(ROOT / "tests" / "consumer" / "CySkalyrAdapter"), "-B", str(cdir), "-G", "Ninja",
+         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()};{prefix_path}"], env_msvc=IS_WINDOWS)
+    run(["cmake", "--build", str(cdir)], env_msvc=IS_WINDOWS)
+    out = run([str(cdir / ("cykive_cyskalyr_consumer.exe" if IS_WINDOWS else "cykive_cyskalyr_consumer"))])
+    if "cykive_cyskalyr_consumer: OK" not in out:
+        raise RuntimeError(out)
+    return "installed package: find_dependency(CySkalyr) + consumer (warnings as errors) OK"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", default="")
@@ -333,6 +527,11 @@ def main() -> int:
         ("fuzz", lambda: step_fuzz(args.fuzz_iterations)),
         ("libfuzzer", lambda: step_libfuzzer(args.libfuzzer_seconds)),
         ("install", step_install),
+        ("cyskalyr", step_cyskalyr),
+        ("cyskalyr-asan", step_cyskalyr_asan),
+        ("cyskalyr-portable", step_cyskalyr_portable),
+        ("cyskalyr-clang", step_cyskalyr_clang),
+        ("cyskalyr-install", step_cyskalyr_install),
     ]
     only = {s for s in args.only.split(",") if s}
     skip = {s for s in args.skip.split(",") if s}

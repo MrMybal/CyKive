@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.2.0</strong></a><br><strong>En développement</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.3.0</strong></a><br><strong>En développement</strong></p>
       <sub>Distribution des sources</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 Une **bibliothèque C++20 autonome de sérialisation, de versionnement des schémas et de réflexion**, destinée aux développeurs d'applications, de moteurs et d'outils. Une seule déclaration de schéma permet de produire des sauvegardes binaires, du JSON lisible, des migrations, une inspection dynamique et des mises à jour différentielles. La bibliothèque n'impose aucune dépendance externe.
 
-> **En développement · 0.2.0**
+> **En développement · 0.3.0**
 >
 > L'implémentation initiale est disponible sous forme de sources. Consultez les [notes de version et limites](VERSION.fr.md) avant intégration et signalez les problèmes dans le [suivi des issues](https://github.com/MrMybal/CyKive/issues).
 
