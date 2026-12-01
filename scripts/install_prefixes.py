@@ -12,8 +12,8 @@ CyKive itself is a static library in every prefix; "-shared" means the prefix is
 the shared CySkalyr / CySokl packages (the adapter is header-only and links CySkalyr::CySkalyr).
 
 An official prefix is never deleted: each variant is installed into <prefix>.staging, the installed
-package is verified there (tests/consumer/CySkalyrAdapter is configured, built with warnings as
-errors and run; Android: built only), and only then are the staged files copied over the official
+package is verified there (tests/consumer/CySkalyrAdapter is configured with the expected version,
+built with warnings as errors and run; Android: built only), and only then are the staged files copied over the official
 prefix one by one. Files present only in the official prefix are listed, not removed.
 
 Usage: python scripts/install_prefixes.py [--only windows-static,windows-shared,linux,linux-shared,android]
@@ -38,6 +38,8 @@ _spec.loader.exec_module(ci)  # type: ignore[union-attr]
 CONSUMER = ROOT / "tests" / "consumer" / "CySkalyrAdapter"
 BASE_OPTIONS = ["-DCMAKE_BUILD_TYPE=Release", "-DCYKIVE_WITH_CYSKALYR=ON", "-DCYKIVE_BUILD_TESTS=OFF",
                 "-DCYKIVE_BUILD_EXAMPLES=OFF", "-DCYKIVE_BUILD_CLI=OFF", "-DCYKIVE_BUILD_MEASUREMENTS=OFF"]
+# The consumer fails to configure when the installed package announces another version to CMake.
+EXPECTED = f"-DCYKIVE_EXPECTED_VERSION={ci.project_version()}"
 
 
 class Failure(Exception):
@@ -87,7 +89,7 @@ def windows_variant(name: str, deps_name: str, shared: bool) -> str:
     ci.run(["cmake", "--install", str(bdir), "--prefix", str(staging)], env_msvc=True)
     cdir = BUILD / f"consumer-{name}"
     ci.run(["cmake", "-S", str(CONSUMER), "-B", str(cdir), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-            f"-DCMAKE_PREFIX_PATH={staging.as_posix()};{prefix_path}"], env_msvc=True)
+            f"-DCMAKE_PREFIX_PATH={staging.as_posix()};{prefix_path}", EXPECTED], env_msvc=True)
     ci.run(["cmake", "--build", str(cdir)], env_msvc=True)
     env = None
     if shared:
@@ -111,7 +113,7 @@ rm -rf "$B"
 cmake -S {path(ROOT)} -B $B/build -G Ninja {' '.join(BASE_OPTIONS)} "-DCMAKE_PREFIX_PATH={path(sk)};{path(so)}" >/dev/null
 cmake --build $B/build
 cmake --install $B/build --prefix {path(staging)} >/dev/null
-cmake -S {path(CONSUMER)} -B $B/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH={path(staging)};{path(sk)};{path(so)}" >/dev/null
+cmake -S {path(CONSUMER)} -B $B/consumer -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH={path(staging)};{path(sk)};{path(so)}" {EXPECTED} >/dev/null
 cmake --build $B/consumer
 env -u LD_LIBRARY_PATH $B/consumer/cykive_cyskalyr_consumer
 """
@@ -151,7 +153,7 @@ def android_variant() -> str:
     ci.run(["cmake", "--install", str(bdir), "--prefix", str(staging)], env_msvc=True)
     cdir = BUILD / f"consumer-{name}"
     ci.run(["cmake", "-S", str(CONSUMER), "-B", str(cdir), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *android,
-            f"-DCyKive_DIR={(staging / 'lib' / 'cmake' / 'CyKive').as_posix()}"], env_msvc=True)
+            f"-DCyKive_DIR={(staging / 'lib' / 'cmake' / 'CyKive').as_posix()}", EXPECTED], env_msvc=True)
     ci.run(["cmake", "--build", str(cdir)], env_msvc=True)
     if not (cdir / "cykive_cyskalyr_consumer").exists():
         raise Failure("Android consumer not built")

@@ -1,4 +1,4 @@
-# CyKive 0.3.0
+# CyKive 0.4.0
 
 [English](VERSION.md)
 
@@ -9,9 +9,17 @@
 - Sérialisation binaire, évolution des schémas, conservation des champs inconnus et migrations explicites chaînées.
 - JSON/JSONC, conversions typées et dynamiques, réflexion à l'exécution, flux de bits et deltas récursifs.
 - CLI et exemples optionnels, avec cibles CMake exportées.
-- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.3.0** du produit.
+- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.4.0** du produit.
 
 Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`. Il est indépendant de la version de la bibliothèque et du `TypeSchema<T>::kVersion` de chaque application. Gardez stables les noms des types persistants et les identifiants des champs.
+
+## 0.4.0 : schémas CySkalyr, lot 1
+
+- `<cykive/reflect/CySkalyrAdapters.h>` contient désormais 43 schémas canoniques : le lot 0 et les 40 types du lot 1, soit `Vec2/3/4` avec leurs variantes `D` et `I`, `Quat`, `Rotator`, `Transform`, `DTransform`, `RigidTransform`, `DRigidTransform`, `WorldRigidTransform`, `Mat3`, `Mat4` et `Mat3x4` avec leurs jumeaux `D` (rangement mémoire, jamais transposé), `Aabb`, `Sphere`, `Plane`, `Ray`, `Segment`, `Capsule`, `Obb` et `Triangle` avec leurs jumeaux `D`, `Color`, `Color8` et `Hsv`. Les types CySkalyr qu'ils contiennent sont des structs imbriquées. Les octets du lot 0 sont inchangés.
+- Chaque schéma vérifie à la compilation que CySkalyr épingle toujours le nom stable et que le type a exactement les membres décrits, dans l'ordre et avec leurs types : un changement dans CySkalyr arrête la compilation au lieu de changer le format.
+- Exige CySkalyr 0.9 (`find_dependency(CySkalyr 0.9)` ; toute 0.x ultérieure est acceptée).
+- `docs/ConsumerHandoff.md`, section 3.7 : chaque schéma, sa taille, et ce que la lecture ne fait pas (les invariants ne sont pas vérifiés ; un NaN revient canonique en binaire déterministe et en JSON ; un f32 s'écrit en JSON avec sa valeur exacte en double).
+- Correctif : lire en JSON une struct dont un membre est sur-aligné (`alignas(16)`, comme `Vec4` / `Quat` de CySkalyr) ne déclenche plus l'avertissement MSVC C4324 en `/W4 /WX`.
 
 ## 0.3.0 : adaptateur de schémas CySkalyr
 

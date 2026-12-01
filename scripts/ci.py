@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -368,6 +369,15 @@ CYNGINE = ROOT.parent
 HOST_PREFIX = "install" if IS_WINDOWS else "install-linux"
 
 
+def project_version() -> str:
+    """The VERSION of project(CyKive ...) in the root CMakeLists.txt."""
+    m = re.search(r"project\(\s*CyKive\s.*?VERSION\s+([0-9.]+)", (ROOT / "CMakeLists.txt").read_text(encoding="utf-8"),
+                  re.S)
+    if not m:
+        raise RuntimeError("project version not found in CMakeLists.txt")
+    return m.group(1)
+
+
 def sibling_prefix(repo: str, name: str) -> Path | None:
     prefix = CYNGINE / repo / "build" / name
     return prefix if (prefix / "lib" / "cmake").exists() else None
@@ -497,12 +507,13 @@ def step_cyskalyr_install() -> str:
     run(["cmake", "--install", str(bdir), "--prefix", str(prefix)], env_msvc=IS_WINDOWS)
     cdir = BUILD / "ci-cyskalyr-consumer"
     run(["cmake", "-S", str(ROOT / "tests" / "consumer" / "CySkalyrAdapter"), "-B", str(cdir), "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()};{prefix_path}"], env_msvc=IS_WINDOWS)
+         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix.as_posix()};{prefix_path}",
+         f"-DCYKIVE_EXPECTED_VERSION={project_version()}"], env_msvc=IS_WINDOWS)
     run(["cmake", "--build", str(cdir)], env_msvc=IS_WINDOWS)
     out = run([str(cdir / ("cykive_cyskalyr_consumer.exe" if IS_WINDOWS else "cykive_cyskalyr_consumer"))])
     if "cykive_cyskalyr_consumer: OK" not in out:
         raise RuntimeError(out)
-    return "installed package: find_dependency(CySkalyr) + consumer (warnings as errors) OK"
+    return f"installed package {project_version()}: find_dependency(CySkalyr) + consumer (warnings as errors) OK"
 
 
 def main() -> int:
