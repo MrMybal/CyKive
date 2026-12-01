@@ -21,7 +21,7 @@ option(CYKIVE_FORCE_PORTABLE_ENDIAN "Test-only: disable little-endian memcpy fas
 option(CYKIVE_WITH_LZ4 "Build the optional CyKive::Lz4 codec target (requires liblz4)" OFF)
 option(CYKIVE_WITH_ZSTD "Build the optional CyKive::Zstd codec target (requires libzstd)" OFF)
 # Optional CySkalyr schema adapter (canonical TypeSchema specializations for cyskalyr:: maths types)
-option(CYKIVE_WITH_CYSKALYR "Build the optional CyKive::CySkalyr schema adapter target (requires CySkalyr 0.6)" OFF)
+option(CYKIVE_WITH_CYSKALYR "Build the optional CyKive::CySkalyr schema adapter target (requires CySkalyr 0.9)" OFF)
 option(CYKIVE_BUILD_BENCHMARKS "Build the game-oriented benchmark (bench/GameBench.cpp)" OFF)
 option(CYKIVE_BUILD_LIBFUZZER "Build the libFuzzer target (Clang only)" OFF)
 if(CYKIVE_BUILD_LIBFUZZER)
@@ -180,7 +180,7 @@ endif()
 # cykive::TypeSchema for a cyskalyr:: type.
 # ---------------------------------------------------------------------------
 if(CYKIVE_WITH_CYSKALYR)
-    find_package(CySkalyr 0.6 CONFIG REQUIRED) # finds CySokl through find_dependency
+    find_package(CySkalyr 0.9 CONFIG REQUIRED) # finds CySokl through find_dependency
     add_library(cykive_cyskalyr INTERFACE)
     add_library(CyKive::CySkalyr ALIAS cykive_cyskalyr)
     target_link_libraries(cykive_cyskalyr INTERFACE cykive_core CySkalyr::CySkalyr)

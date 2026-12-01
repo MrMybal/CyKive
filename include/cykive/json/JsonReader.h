@@ -35,12 +35,22 @@ struct JsonReadOptions {
 };
 
 namespace detail {
-// Default value of a field, stored once in the pull reader's field table.
+// Default value of a field, stored once in the pull reader's field table. An over-aligned
+// member (alignas(16) vectors and quaternions, e.g. CySkalyr's Vec4 / Quat) pads the holder
+// after its vtable pointer: MSVC's C4324 about that padding is expected and silenced here, so
+// that consumers built with /W4 /WX can read such fields.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 template <typename MemberT>
 struct JsonDefaultHolder : JsonMemberHolderBase {
     explicit JsonDefaultHolder(const MemberT& v) : value(v) {}
     MemberT value;
 };
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 // Per struct type field table of the pull reader, built once (non-template parts live in
 // JsonReader.cpp so each struct type only instantiates its holders and thunks).

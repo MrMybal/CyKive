@@ -29,7 +29,7 @@ endif()
 set(CYKIVE_WITH_CYSKALYR @CYKIVE_WITH_CYSKALYR@)
 if(CYKIVE_WITH_CYSKALYR)
     include(CMakeFindDependencyMacro)
-    find_dependency(CySkalyr 0.6 CONFIG)
+    find_dependency(CySkalyr 0.9 CONFIG)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/CyKiveTargets.cmake")
