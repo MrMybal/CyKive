@@ -17,7 +17,7 @@ The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separa
 
 - `<cykive/reflect/CySkalyrAdapters.h>` now holds 43 canonical schemas: lot 0 plus the 40 types of lot 1, i.e. `Vec2/3/4` with their `D` and `I` variants, `Quat`, `Rotator`, `Transform`, `DTransform`, `RigidTransform`, `DRigidTransform`, `WorldRigidTransform`, `Mat3`, `Mat4` and `Mat3x4` with their `D` twins (memory layout, never transposed), `Aabb`, `Sphere`, `Plane`, `Ray`, `Segment`, `Capsule`, `Obb` and `Triangle` with their `D` twins, `Color`, `Color8` and `Hsv`. CySkalyr types inside them are nested structs. Lot 0 bytes are unchanged.
 - Each schema checks at compile time that CySkalyr still pins the stable name and that the type has exactly the described members, in order and with their types: a change in CySkalyr stops the build instead of changing the format.
-- Requires CySkalyr 0.9 (`find_dependency(CySkalyr 0.9)`; any later 0.x is accepted).
+- Requires CySkalyr 0.9 (`find_dependency(CySkalyr 0.9)`; any later 0.x is accepted). Validated against CySkalyr 0.9.0 and 0.10.0 (the guard compiles unchanged) with MSVC (Release; Debug + ASan against CySokl / CySkalyr built from their last commit), Clang (Windows, Linux), GCC 13 (Release, ASan + UBSan), the portable-endian build and on a Meta Quest 3.
 - `docs/ConsumerHandoff.md`, section 3.7: every schema, its size, and what reading does not do (invariants are not checked; NaN comes back canonical in deterministic binary and in JSON; an f32 is written in JSON with its exact double value).
 - Fix: reading JSON into a struct with an over-aligned member (`alignas(16)`, such as CySkalyr's `Vec4` / `Quat`) no longer triggers MSVC warning C4324 under `/W4 /WX`.
 
