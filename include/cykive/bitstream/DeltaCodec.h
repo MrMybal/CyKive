@@ -147,6 +147,7 @@ public:
         const T& current,
         BitWriter& writer,
         const DeltaOptions& opts = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.Delta.Write");
         if (opts.writeHeader) {
             writeDeltaHeader<T>(writer);
         }
@@ -158,6 +159,7 @@ public:
         T& target,
         BitReader& reader,
         const DeltaOptions& opts = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.Delta.Apply");
         if (opts.writeHeader) {
             Status st = readDeltaHeader<T>(reader);
             if (!st) return st;

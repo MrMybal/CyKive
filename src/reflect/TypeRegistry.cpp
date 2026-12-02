@@ -200,6 +200,7 @@ Result<DynamicValue> TypeRegistry::getField(
     const TypeInfo& type,
     const void* obj,
     std::string_view fieldName) {
+    CYKIVE_TRACE_SCOPE("CyKive.Reflection.Get");
     if (obj == nullptr) {
         return Status::error(ErrorCode::InvalidArgument, "Null object pointer");
     }
@@ -218,6 +219,7 @@ Status TypeRegistry::setField(
     void* obj,
     std::string_view fieldName,
     const DynamicValue& value) {
+    CYKIVE_TRACE_SCOPE("CyKive.Reflection.Set");
     if (obj == nullptr) {
         return Status::error(ErrorCode::InvalidArgument, "Null object pointer");
     }
@@ -235,6 +237,7 @@ Result<DynamicValue> TypeRegistry::getFieldById(
     const TypeInfo& type,
     const void* obj,
     FieldId fieldId) {
+    CYKIVE_TRACE_SCOPE("CyKive.Reflection.GetById");
     if (obj == nullptr) {
         return Status::error(ErrorCode::InvalidArgument, "Null object pointer");
     }
@@ -250,6 +253,7 @@ Status TypeRegistry::setFieldById(
     void* obj,
     FieldId fieldId,
     const DynamicValue& value) {
+    CYKIVE_TRACE_SCOPE("CyKive.Reflection.SetById");
     if (obj == nullptr) {
         return Status::error(ErrorCode::InvalidArgument, "Null object pointer");
     }

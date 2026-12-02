@@ -321,6 +321,7 @@ struct SnapshotDecoder {
         SnapshotHistory<T>& history,
         const DeltaOptions& opts,
         SnapshotPacketInfo& info) {
+        CYKIVE_TRACE_SCOPE("CyKive.Snapshot.Decode");
         const auto eof = [] {
             return Status::error(ErrorCode::UnexpectedEof, "Unexpected EOF in snapshot packet");
         };
@@ -466,6 +467,7 @@ template <HasTypeSchema T>
     uint32_t baselineTick,
     BitWriter& writer,
     const DeltaOptions& opts = {}) {
+    CYKIVE_TRACE_SCOPE("CyKive.Snapshot.Encode");
     if (baseline != nullptr && !isTickNewer(tick, baselineTick)) {
         return Status::error(ErrorCode::InvalidArgument, "Snapshot baseline tick must be older than the snapshot tick");
     }

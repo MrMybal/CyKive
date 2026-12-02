@@ -357,6 +357,7 @@ public:
         const T& obj,
         std::string& out,
         const JsonWriteOptions& opts = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.JSON.Write");
         out.clear();
         {
             JsonWriter writer(opts);
@@ -365,6 +366,7 @@ public:
                 if (opts.pretty) {
                     out.push_back('\n');
                 }
+                CYKIVE_TRACE_VALUE(jsonWriteBytes, out.size());
                 return Status::ok();
             }
         }
@@ -374,6 +376,7 @@ public:
         auto valRes = reference.writeStruct(obj);
         if (!valRes) return valRes.status();
         out = formatJson(valRes.value(), opts);
+        CYKIVE_TRACE_VALUE(jsonWriteBytes, out.size());
         return Status::ok();
     }
 

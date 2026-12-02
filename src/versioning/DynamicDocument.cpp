@@ -1031,6 +1031,7 @@ void dumpNodeTree(const DynamicNode& node, int indent, std::ostringstream& oss) 
 Result<DynamicDocument> DynamicDocument::readFromBytes(
     std::span<const uint8_t> fileBytes,
     const ReadOptions& opts) {
+    CYKIVE_TRACE_SCOPE("CyKive.Dynamic.Read");
     DynamicDocument doc;
     Status st = decodeFileHeader(fileBytes, doc.header);
     if (!st) return st;
@@ -1114,6 +1115,7 @@ Result<DynamicDocument> DynamicDocument::readFromBytes(
 }
 
 Result<std::vector<uint8_t>> DynamicDocument::writeToBytes(const WriteOptions& opts) const {
+    CYKIVE_TRACE_SCOPE("CyKive.Dynamic.Write");
     if (!root || root->wireType != WireType::Struct) {
         return Status::error(ErrorCode::InvalidArgument, "DynamicDocument root must be a Struct");
     }
@@ -1169,6 +1171,7 @@ Result<std::vector<uint8_t>> DynamicDocument::writeToBytes(const WriteOptions& o
 }
 
 std::vector<DiffEntry> DynamicDocument::diff(const DynamicDocument& a, const DynamicDocument& b) {
+    CYKIVE_TRACE_SCOPE("CyKive.Dynamic.Diff");
     std::vector<DiffEntry> entries;
     if (!a.root && !b.root) {
         return entries;

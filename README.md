@@ -72,6 +72,8 @@ Link `CyKive::Core`, `CyKive::Json` or `CyKive::BitStream` separately when appro
 <details>
 <summary>Build options and examples</summary>
 
+`CYKIVE_TRACE=ON` enables optional CyInsightLib timings, byte metrics and error logs in CyKive only. The tracing CLI accepts `--trace capture.cytrace` before a command. Applications own the shared session; see the [tracing guide](Documentation/Documentation.html#/en/tracing). The default `OFF` build needs no CyInsightLib headers, runtime or network access.
+
 Product options default to `OFF`: `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS`, `CYKIVE_BUILD_BENCHMARKS`, `CYKIVE_BUILD_LIBFUZZER` (Clang), `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD` and `CYKIVE_SANITIZE_ADDRESS`. `python scripts/ci.py` runs every configuration whose toolchain is installed (MSVC, ASan, Clang, GCC in WSL, Android NDK, fuzzing, install check) and prints a summary.
 
 Run `build/release/cykive_example_BasicSerialization` (add `.exe` on Windows) for a binary/JSON round trip. Other [examples](examples/) cover migrations, reflection and prefab/network deltas.
@@ -89,6 +91,7 @@ CyKive uses the [MIT license](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Library · source | License · text | Use / scope |
 | --- | --- | --- |
 | CyKive C++ library | [MIT](LICENSE) | Core, JSON, BitStream and CLI; no mandatory third-party runtime library. |
+| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/fc67532b4e4d4a848820e537b594ccb003ef3895/LICENSE) | Optional shared tracing runtime, only with `CYKIVE_TRACE=ON`. |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT notice](Documentation/DocData/assets/CyDoc-LICENSE.txt) | Manual reader and documentation tool; separate from the C++ library. |
 | [marked](https://github.com/markedjs/marked) | [MIT](https://github.com/markedjs/marked/blob/v17.0.6/LICENSE.md) | Build-time Markdown compilation. |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT](https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE) | Build-time code highlighting. |

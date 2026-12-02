@@ -501,6 +501,8 @@ public:
         std::string_view text,
         T& out,
         const JsonReadOptions& opts = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.JSON.Read");
+        CYKIVE_TRACE_VALUE(jsonReadBytes, text.size());
         {
             JsonReader reader(opts);
             if (reader.sPrepare(text) == StreamPrepare::Ready && reader.sReadRoot(out)) {

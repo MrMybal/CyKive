@@ -4,7 +4,7 @@ title: CyKive
 description: Choisir un parcours pour la persistance, l’inspection ou les mises à jour différentielles.
 section: Manuel
 order: 0
-sourceRevision: 3
+sourceRevision: 4
 ---
 
 ## Un schéma, plusieurs usages {#workflows}
@@ -23,6 +23,7 @@ CyKive 0.4.0 est une bibliothèque C++20 autonome pour les développeurs de syst
 - [Inspecter les champs à l'exécution](doc:reflection#registry).
 - [Encoder les snapshots et leurs changements](doc:bitstream#deltas).
 - [Utiliser l'outil en ligne de commande](doc:cli#commands).
+- [Capturer les durées et erreurs avec CyInsightLib](doc:tracing#build).
 - [Consulter les points d'entrée publics](doc:api#entry-points) ou [résoudre une erreur](doc:troubleshooting#errors).
 
 ## Versions et responsabilités {#versions}

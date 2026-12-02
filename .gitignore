@@ -22,3 +22,4 @@ node_modules/
 .CyDocBuild/.npm-cache/
 .CyDocBuild/internal/
 .github/workflows/
+*.cytrace

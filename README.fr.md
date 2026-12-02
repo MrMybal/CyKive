@@ -72,6 +72,8 @@ Liez séparément `CyKive::Core`, `CyKive::Json` ou `CyKive::BitStream` selon vo
 <details>
 <summary>Options de compilation et exemples</summary>
 
+`CYKIVE_TRACE=ON` active les durées, métriques en octets et journaux d'erreurs CyInsightLib pour CyKive uniquement. La CLI instrumentée accepte `--trace capture.cytrace` avant la commande. L'application possède la session partagée ; consultez le [guide de suivi](Documentation/Documentation.html#/fr/tracing). La compilation `OFF` par défaut ne nécessite ni en-têtes CyInsightLib, ni runtime, ni accès réseau.
+
 Les options du produit sont désactivées par défaut : `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS`, `CYKIVE_BUILD_BENCHMARKS`, `CYKIVE_BUILD_LIBFUZZER` (Clang), `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD` et `CYKIVE_SANITIZE_ADDRESS`. `python scripts/ci.py` lance toutes les configurations dont la chaîne d'outils est installée (MSVC, ASan, Clang, GCC sous WSL, NDK Android, fuzzing, vérification de l'installation) et affiche un récapitulatif.
 
 Lancez `build/release/cykive_example_BasicSerialization` (ajoutez `.exe` sous Windows) pour un aller-retour binaire/JSON. Les autres [exemples](examples/) présentent les migrations, la réflexion et les deltas de prefabs ou de snapshots réseau.
@@ -89,6 +91,7 @@ CyKive utilise la [licence MIT](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Bibliothèque · sources | Licence · texte | Utilisation / périmètre |
 | --- | --- | --- |
 | Bibliothèque C++ CyKive | [MIT](LICENSE) | Core, JSON, BitStream et CLI ; aucune bibliothèque tierce obligatoire à l'exécution. |
+| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/fc67532b4e4d4a848820e537b594ccb003ef3895/LICENSE) | Runtime partagé de suivi optionnel, uniquement avec `CYKIVE_TRACE=ON`. |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [Notice MIT](Documentation/DocData/assets/CyDoc-LICENSE.txt) | Lecteur du manuel et génération documentaire ; indépendants de la bibliothèque C++. |
 | [marked](https://github.com/markedjs/marked) | [MIT](https://github.com/markedjs/marked/blob/v17.0.6/LICENSE.md) | Compilation Markdown lors de la génération. |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT](https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE) | Coloration du code lors de la génération. |

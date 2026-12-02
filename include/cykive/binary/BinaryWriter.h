@@ -233,6 +233,7 @@ public:
         std::vector<uint8_t>& out,
         const T& root,
         std::span<const uint8_t> prebuiltSchemaTable = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.Binary.Write");
         reset();
         buf_.swap(out);
         if (buf_.size() < buf_.capacity()) {
@@ -315,6 +316,7 @@ public:
         len_ = 0;
         buf_.swap(out);
         syncStorage();
+        CYKIVE_TRACE_VALUE(binaryWriteBytes, out.size());
         return Status::ok();
     }
 

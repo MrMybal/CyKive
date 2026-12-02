@@ -103,6 +103,7 @@ public:
     // findById()/findByName() resolve a shared TypeId to the highest registered version.
     template <HasTypeSchema T>
     const TypeInfo& registerType() {
+        CYKIVE_TRACE_SCOPE("CyKive.Reflection.Register");
         using U = std::remove_cvref_t<T>;
         const TypeId id = typeIdOf<U>();
         if (const TypeInfo* existing = findByCppType(std::type_index(typeid(U)))) {

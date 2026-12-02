@@ -8,6 +8,10 @@
 #include <string_view>
 #include <vector>
 
+#if CYKIVE_TRACE_ENABLED
+#include <CyInsightLib/CyInsight.hpp>
+#endif
+
 namespace {
 
 using namespace cykive;
@@ -69,11 +73,12 @@ void printUsage() {
         << "  cykive_cli to-json <in.cykive> [out.json]\n"
         << "  cykive_cli to-bin <in.json> <out.cykive>\n"
         << "  cykive_cli diff <a.cykive> <b.cykive>\n";
+#if CYKIVE_TRACE_ENABLED
+    std::cout << "  Prefix a command with --trace <file.cytrace> to record CyKive diagnostics.\n";
+#endif
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
+int runCommand(int argc, char** argv) {
     if (argc < 3) {
         printUsage();
         return 2;
@@ -215,4 +220,33 @@ int main(int argc, char** argv) {
 
     printUsage();
     return 2;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+#if CYKIVE_TRACE_ENABLED
+    if (argc > 1 && std::string_view(argv[1]) == "--trace") {
+        if (argc < 4) {
+            printUsage();
+            return 2;
+        }
+        cyi::Session session;
+        cyi::Config config;
+        config.file = argv[2];
+        std::string error;
+        if (!session.Start(config, error)) {
+            std::cerr << "Unable to start tracing: " << error << "; continuing command.\n";
+        }
+        int result = 0;
+        {
+            CYI_THREAD_NAME("CyKive.CLI");
+            CYKIVE_TRACE_SCOPE("CyKive.CLI.Command");
+            result = runCommand(argc - 2, argv + 2);
+        }
+        session.Stop();
+        return result;
+    }
+#endif
+    return runCommand(argc, argv);
 }

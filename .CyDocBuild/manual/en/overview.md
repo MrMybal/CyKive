@@ -4,7 +4,7 @@ title: CyKive
 description: Choose a workflow for persistence, inspection or delta updates.
 section: Manual
 order: 0
-revision: 3
+revision: 4
 ---
 
 ## One schema, several workflows {#workflows}
@@ -23,6 +23,7 @@ CyKive 0.4.0 is a standalone C++20 library for developers building save systems,
 - [Inspect fields at runtime](doc:reflection#registry).
 - [Encode snapshots and changes](doc:bitstream#deltas).
 - [Use the command-line tool](doc:cli#commands).
+- [Capture timings and errors with CyInsightLib](doc:tracing#build).
 - [Look up public entry points](doc:api#entry-points) or [resolve an error](doc:troubleshooting#errors).
 
 ## Versions and responsibilities {#versions}

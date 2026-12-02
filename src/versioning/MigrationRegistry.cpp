@@ -40,6 +40,7 @@ bool MigrationRegistry::hasMigrationsFor(TypeId typeId) const {
 }
 
 Status MigrationRegistry::validate() const {
+    CYKIVE_TRACE_SCOPE("CyKive.Migration.Validate");
     for (const auto& [typeId, edges] : edgesByType_) {
         if (edges.empty()) {
             continue;
@@ -168,6 +169,7 @@ Status MigrationRegistry::executeBinaryMigration(
     BinaryReader& reader,
     std::span<const uint8_t> bodySlice,
     void* outTarget) const {
+    CYKIVE_TRACE_SCOPE("CyKive.Migration.Binary");
     auto chainRes = findChain(typeId, fromVersion, toVersion);
     if (!chainRes) {
         return chainRes.status();
@@ -202,6 +204,7 @@ Status MigrationRegistry::executeJsonMigration(
     JsonReader& reader,
     const void* jsonValuePtr,
     void* outTarget) const {
+    CYKIVE_TRACE_SCOPE("CyKive.Migration.JSON");
     auto chainRes = findChain(typeId, fromVersion, toVersion);
     if (!chainRes) {
         return chainRes.status();

@@ -1,5 +1,11 @@
 @PACKAGE_INIT@
 
+set(CYKIVE_TRACE @CYKIVE_TRACE@)
+if(CYKIVE_TRACE)
+    include(CMakeFindDependencyMacro)
+    find_dependency(CyInsightLib 0.1.0 CONFIG)
+endif()
+
 # Optional compression codecs (CyKive::Lz4 / CyKive::Zstd) were exported only when CyKive was
 # built with CYKIVE_WITH_LZ4 / CYKIVE_WITH_ZSTD. Their libraries must then be found again here.
 set(CYKIVE_WITH_LZ4 @CYKIVE_WITH_LZ4@)

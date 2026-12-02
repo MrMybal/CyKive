@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "cykive/core/Trace.h"
+
 namespace cykive {
 
 enum class ErrorCode : uint32_t {
@@ -150,6 +152,7 @@ struct Status {
         ErrorCode code,
         std::string message,
         std::string path = {}) {
+        CYKIVE_TRACE_ERROR(message.c_str());
         return Status{code, std::move(message), std::move(path)};
     }
 
@@ -157,6 +160,7 @@ struct Status {
         ErrorCode code,
         std::string message,
         const FieldPath& fieldPath) {
+        CYKIVE_TRACE_ERROR(message.c_str());
         return Status{code, std::move(message), fieldPath.format()};
     }
 

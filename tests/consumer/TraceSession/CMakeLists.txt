@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.24)
+project(CyKiveTraceConsumer LANGUAGES CXX)
+find_package(CyKive CONFIG REQUIRED)
+add_executable(cykive_trace_consumer ../../TraceRegression.cpp)
+target_include_directories(cykive_trace_consumer PRIVATE ../..)
+target_link_libraries(cykive_trace_consumer PRIVATE CyKive::CyKive)
+if(MSVC)
+    target_compile_options(cykive_trace_consumer PRIVATE /W4 /WX /utf-8 /wd4100)
+endif()
+if(CYKIVE_TRACE)
+    target_link_libraries(cykive_trace_consumer PRIVATE CyInsightLib::Trace)
+    get_target_property(runtime_type CyInsightLib::CyInsightLib TYPE)
+    if(WIN32 AND runtime_type STREQUAL "SHARED_LIBRARY")
+        add_custom_command(TARGET cykive_trace_consumer POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:CyInsightLib::CyInsightLib> $<TARGET_FILE_DIR:cykive_trace_consumer>
+            VERBATIM)
+    endif()
+endif()
+enable_testing()
+add_test(NAME cykive_trace_consumer COMMAND cykive_trace_consumer)

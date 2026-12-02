@@ -525,6 +525,8 @@ public:
         std::span<const uint8_t> fileBytes,
         T& out,
         const ReadOptions& opts = {}) {
+        CYKIVE_TRACE_SCOPE("CyKive.Binary.Read");
+        CYKIVE_TRACE_VALUE(binaryReadBytes, fileBytes.size());
         FileHeader header;
         Status st = decodeFileHeader(fileBytes, header);
         if (!st) return st;

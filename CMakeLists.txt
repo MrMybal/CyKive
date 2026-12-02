@@ -33,6 +33,8 @@ if(CYKIVE_BUILD_LIBFUZZER AND WIN32 AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyKiveTrace.cmake")
+
 function(cykive_apply_compiler_flags TARGET_NAME)
     target_compile_features(${TARGET_NAME} PUBLIC cxx_std_20)
     set_target_properties(${TARGET_NAME} PROPERTIES
@@ -81,6 +83,7 @@ add_library(cykive_core STATIC
     src/versioning/DynamicDocument.cpp
 )
 add_library(CyKive::Core ALIAS cykive_core)
+target_link_libraries(cykive_core PUBLIC CyKive::Trace)
 cykive_configure_simd_sources(cykive_core)
 cykive_apply_compiler_flags(cykive_core)
 if(CYKIVE_FORCE_PORTABLE_ENDIAN)
@@ -200,6 +203,7 @@ if(CYKIVE_BUILD_CLI)
     add_executable(cykive_cli cli/main.cpp)
     cykive_apply_compiler_flags(cykive_cli)
     target_link_libraries(cykive_cli PRIVATE CyKive::CyKive)
+    cykive_deploy_trace_runtime(cykive_cli)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -212,6 +216,7 @@ if(CYKIVE_BUILD_TESTS)
         add_executable(${TEST_NAME} ${SOURCE_FILE})
         cykive_apply_compiler_flags(${TEST_NAME})
         target_link_libraries(${TEST_NAME} PRIVATE CyKive::CyKive)
+        cykive_deploy_trace_runtime(${TEST_NAME})
         add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
     endfunction()
 
@@ -224,6 +229,18 @@ if(CYKIVE_BUILD_TESTS)
     cykive_add_test(cykive_security_fuzz_regression tests/SecurityFuzzRegression.cpp)
     cykive_add_test(cykive_allocation_budgets tests/AllocationBudgets.cpp)
     cykive_add_test(cykive_property_fuzz tests/fuzz/PropertyFuzz.cpp)
+    cykive_add_test(cykive_trace_regression tests/TraceRegression.cpp)
+    if(CYKIVE_TRACE)
+        target_link_libraries(cykive_trace_regression PRIVATE CyInsightLib::Trace)
+    endif()
+    if(CYKIVE_BUILD_CLI)
+        add_test(NAME cykive_trace_cli COMMAND ${CMAKE_COMMAND}
+            -DCLI=$<TARGET_FILE:cykive_cli>
+            -DPROBE=$<TARGET_FILE:cykive_trace_regression>
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/trace-cli
+            -DENABLED=${CYKIVE_TRACE}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/TraceCli.cmake)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -261,6 +278,7 @@ if(CYKIVE_BUILD_MEASUREMENTS)
     add_executable(cykive_measurements tests/Measurements.cpp)
     cykive_apply_compiler_flags(cykive_measurements)
     target_link_libraries(cykive_measurements PRIVATE CyKive::CyKive)
+    cykive_deploy_trace_runtime(cykive_measurements)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -270,6 +288,7 @@ if(CYKIVE_BUILD_BENCHMARKS)
     add_executable(cykive_game_bench bench/GameBench.cpp)
     cykive_apply_compiler_flags(cykive_game_bench)
     target_link_libraries(cykive_game_bench PRIVATE CyKive::CyKive)
+    cykive_deploy_trace_runtime(cykive_game_bench)
 endif()
 
 if(CYKIVE_BUILD_LIBFUZZER)
@@ -281,6 +300,7 @@ if(CYKIVE_BUILD_LIBFUZZER)
     target_compile_options(cykive_libfuzzer PRIVATE -fsanitize=fuzzer)
     target_link_options(cykive_libfuzzer PRIVATE -fsanitize=fuzzer)
     target_link_libraries(cykive_libfuzzer PRIVATE CyKive::CyKive)
+    cykive_deploy_trace_runtime(cykive_libfuzzer)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -295,13 +315,14 @@ if(CYKIVE_BUILD_EXAMPLES)
         add_executable(cykive_example_${EXAMPLE_NAME} examples/${EXAMPLE_NAME}.cpp)
         cykive_apply_compiler_flags(cykive_example_${EXAMPLE_NAME})
         target_link_libraries(cykive_example_${EXAMPLE_NAME} PRIVATE CyKive::CyKive)
+        cykive_deploy_trace_runtime(cykive_example_${EXAMPLE_NAME})
     endforeach()
 endif()
 
 # ---------------------------------------------------------------------------
 # Install & Package Export
 # ---------------------------------------------------------------------------
-install(TARGETS cykive_core cykive_json cykive_bitstream cykive
+install(TARGETS cykive_core cykive_json cykive_bitstream cykive cykive_trace
     EXPORT CyKiveTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
