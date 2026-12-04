@@ -1,4 +1,4 @@
-# CyKive 0.4.1
+# CyKive 0.5.0
 
 [English](VERSION.md)
 
@@ -9,9 +9,16 @@
 - Sérialisation binaire, évolution des schémas, conservation des champs inconnus et migrations explicites chaînées.
 - JSON/JSONC, conversions typées et dynamiques, réflexion à l'exécution, flux de bits et deltas récursifs.
 - CLI et exemples optionnels, avec cibles CMake exportées.
-- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.4.1** du produit.
+- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.5.0** du produit.
 
 Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`. Il est indépendant de la version de la bibliothèque et du `TypeSchema<T>::kVersion` de chaque application. Gardez stables les noms des types persistants et les identifiants des champs.
+
+## 0.5.0 : CySkalyr 0.12, schéma de `Vec3A` (lot 2)
+
+- `<cykive/reflect/CySkalyrAdapters.h>` donne un schéma à `cyskalyr::Vec3A`, le vecteur en registre de CySkalyr 0.12 (16 octets, nom stable `CySkalyr.Vec3A` fixé par CySkalyr) : champs 1 `x`, 2 `y`, 3 `z` (f32), version 1, le contenu d'un `Vec3` sous son propre nom. Son quatrième flottant, `padding`, n'est pas une composante : il n'est jamais écrit, et la lecture le laisse tel quel (0 dans une nouvelle valeur, le `padding` de `Vec3A{}`). La garde de disposition nomme les quatre membres.
+- Le schéma n'existe qu'avec un CySkalyr qui a le type : `CYKIVE_CYSKALYR_HAS_VEC3A` vaut 1 quand `<cyskalyr/linear/Vec3A.h>` est trouvé, 0 sinon. Le paquet accepte toujours CySkalyr 0.9 ou toute 0.x ultérieure, avec les 43 schémas de la 0.4.
+- `Vec3Wide` et `Mat3Wide` (quatre voies pour le calcul) n'ont pas de nom stable dans CySkalyr et ne reçoivent pas de schéma.
+- Validé avec CySokl 0.3.1 et CySkalyr 0.12.0 ; les 43 documents existants gardent leurs octets figés.
 
 ## 0.4.1 : conditions de construction de Cyngine, CyInsightLib 0.1.1
 

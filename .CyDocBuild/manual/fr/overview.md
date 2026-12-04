@@ -4,12 +4,12 @@ title: CyKive
 description: Choisir un parcours pour la persistance, l’inspection ou les mises à jour différentielles.
 section: Manuel
 order: 0
-sourceRevision: 5
+sourceRevision: 6
 ---
 
 ## Un schéma, plusieurs usages {#workflows}
 
-CyKive 0.4.1 est une bibliothèque C++20 autonome pour les développeurs de systèmes de sauvegarde, de configurations éditables, d'outils de ressources ou de synchronisation d'état. Déclarez une seule fois un `TypeSchema<T>` stable, puis exploitez ses identifiants de champs et métadonnées dans votre application.
+CyKive 0.5.0 est une bibliothèque C++20 autonome pour les développeurs de systèmes de sauvegarde, de configurations éditables, d'outils de ressources ou de synchronisation d'état. Déclarez une seule fois un `TypeSchema<T>` stable, puis exploitez ses identifiants de champs et métadonnées dans votre application.
 
 ```diagram
 {"type":"flow","title":"Données pilotées par le schéma","description":"Le schéma d’un type alimente la persistance et les outils à l’exécution.","nodes":[{"id":"schema","label":"TypeSchema<T>","x":0,"y":80},{"id":"storage","label":"Binaire / JSON","x":260,"y":0},{"id":"tools","label":"Réflexion / Delta","x":260,"y":160}],"edges":[{"from":"schema","to":"storage"},{"from":"schema","to":"tools"}]}

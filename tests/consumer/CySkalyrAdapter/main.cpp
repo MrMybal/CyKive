@@ -57,8 +57,14 @@ const uint8_t kGoldenWorldRigid[] = {
     0x00, 0x40, 0x6f, 0x40,
 };
 
-// Every type of lots 0 and 1, with the schema name it must carry.
-using AllTypes = std::tuple<cyskalyr::DVec3, cyskalyr::DQuat, cyskalyr::SectorCoord, cyskalyr::Vec2, cyskalyr::DVec2,
+// Every type of lots 0, 1 and 2 (Vec3A, with CySkalyr 0.12+), with the schema name it must carry.
+using Lot2 =
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+    std::tuple<cyskalyr::Vec3A>;
+#else
+    std::tuple<>;
+#endif
+using Lots01 = std::tuple<cyskalyr::DVec3, cyskalyr::DQuat, cyskalyr::SectorCoord, cyskalyr::Vec2, cyskalyr::DVec2,
                             cyskalyr::IVec2, cyskalyr::Vec3, cyskalyr::IVec3, cyskalyr::Vec4, cyskalyr::DVec4,
                             cyskalyr::IVec4, cyskalyr::Quat, cyskalyr::Rotator, cyskalyr::Transform,
                             cyskalyr::DTransform, cyskalyr::RigidTransform, cyskalyr::DRigidTransform,
@@ -68,6 +74,8 @@ using AllTypes = std::tuple<cyskalyr::DVec3, cyskalyr::DQuat, cyskalyr::SectorCo
                             cyskalyr::DRay, cyskalyr::Segment, cyskalyr::DSegment, cyskalyr::Capsule,
                             cyskalyr::DCapsule, cyskalyr::Obb, cyskalyr::DObb, cyskalyr::Triangle,
                             cyskalyr::DTriangle, cyskalyr::Color, cyskalyr::Color8, cyskalyr::Hsv>;
+using AllTypes = decltype(std::tuple_cat(std::declval<Lots01>(), std::declval<Lot2>()));
+constexpr size_t kSchemaCount = 43 + CYKIVE_CYSKALYR_HAS_VEC3A;
 constexpr std::string_view kNames[] = {
     "DVec3",     "DQuat",     "SectorCoord", "Vec2",    "DVec2",    "IVec2",          "Vec3",
     "IVec3",     "Vec4",      "DVec4",       "IVec4",   "Quat",     "Rotator",        "Transform",
@@ -76,8 +84,11 @@ constexpr std::string_view kNames[] = {
     "Plane",     "DPlane",    "Ray",         "DRay",    "Segment",  "DSegment",       "Capsule",
     "DCapsule",  "Obb",       "DObb",        "Triangle", "DTriangle", "Color",        "Color8",
     "Hsv",
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+    "Vec3A",
+#endif
 };
-static_assert(std::size(kNames) == std::tuple_size_v<AllTypes> && std::tuple_size_v<AllTypes> == 43);
+static_assert(std::size(kNames) == std::tuple_size_v<AllTypes> && std::tuple_size_v<AllTypes> == kSchemaCount);
 
 template <typename T>
 constexpr bool hasName(std::string_view shortName) {
@@ -90,7 +101,7 @@ constexpr bool allNamed(std::index_sequence<I...>) {
     return (hasName<std::tuple_element_t<I, AllTypes>>(kNames[I]) && ...);
 }
 static_assert(allNamed(std::make_index_sequence<std::tuple_size_v<AllTypes>>{}),
-              "every CySkalyr type of lots 0 and 1 has its canonical schema, version 1");
+              "every CySkalyr type of the lots has its canonical schema, version 1");
 
 int failures = 0;
 
@@ -155,10 +166,11 @@ int main() {
     check(mBack && mBack.value() == m, "Mat4 JSON round trip");
 
     check(defaultRoundTripFailures(std::make_index_sequence<std::tuple_size_v<AllTypes>>{}) == 0,
-          "T{} round trips of the 43 types");
+          "T{} round trips of every type");
 
-    std::printf("CyKive %s (CMake) / %u.%u.%u (headers), CySkalyr %s, 43 schemas\n", CYKIVE_CMAKE_VERSION,
-                cykive::kVersionMajor, cykive::kVersionMinor, cykive::kVersionPatch, CYSKALYR_CMAKE_VERSION);
+    std::printf("CyKive %s (CMake) / %u.%u.%u (headers), CySkalyr %s, %zu schemas\n", CYKIVE_CMAKE_VERSION,
+                cykive::kVersionMajor, cykive::kVersionMinor, cykive::kVersionPatch, CYSKALYR_CMAKE_VERSION,
+                kSchemaCount);
     std::printf("cykive_cyskalyr_consumer: %s\n", failures == 0 ? "OK" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
