@@ -14,3 +14,15 @@
 python scripts/verify_simd.py
 python scripts/validate.py
 ```
+
+## Under Cyngine's conditions
+```bash
+python scripts/validate_cyngine.py                       # Debug, Development, Test, Shipping on this host
+python scripts/validate_cyngine.py --wsl                 # (Windows) also on Linux, in WSL
+python scripts/validate_cyngine.py --cyinsight-source <CyInsightLib checkout>   # trace on, as in the engine
+```
+The engine's pinned Clang 23.1.7, CMake 4.5.1 and Ninja 1.13.2, its toolchain file, its options
+(`CYKIVE_CYNGINE_STRICT`: `/W4 /WX`, no floating-point contraction, `/MD`) and its four tiers
+(`CYKIVE_CYNGINE_TIER`), with CySokl and CySkalyr compiled for each tier. See
+`docs/BuildManifest.md`. The reference bytes are never re-recorded: a suite that compares bytes
+must pass as it is.

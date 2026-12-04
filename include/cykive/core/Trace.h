@@ -1,8 +1,14 @@
 #pragma once
 
 // Set consistently through CyKive's exported CMake targets: public templates share this mode.
+// Without them (a build system that compiles the sources itself, as Cyngine does), the trace
+// follows CYINSIGHTLIB_ENABLED: on or off for the whole build.
 #ifndef CYKIVE_TRACE_ENABLED
+#if defined(CYINSIGHTLIB_ENABLED)
+#define CYKIVE_TRACE_ENABLED CYINSIGHTLIB_ENABLED
+#else
 #define CYKIVE_TRACE_ENABLED 0
+#endif
 #endif
 
 #if CYKIVE_TRACE_ENABLED

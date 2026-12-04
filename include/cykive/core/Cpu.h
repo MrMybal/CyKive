@@ -4,6 +4,16 @@
 #include <cstdint>
 #include <string_view>
 
+// Which SIMD translation units are built follows the architecture: src/simd/SimdAvx2.cpp on x86-64,
+// src/simd/SimdNeon.cpp on ARM64 (cmake/SimdTargets.cmake, docs/BuildManifest.md). The CMake build
+// defines these too; a build system that compiles the sources itself may leave them to this header.
+#if !defined(CYKIVE_HAS_AVX2_TU) && (defined(__x86_64__) || defined(_M_X64))
+#define CYKIVE_HAS_AVX2_TU 1
+#endif
+#if !defined(CYKIVE_HAS_NEON_TU) && (defined(__aarch64__) || defined(_M_ARM64))
+#define CYKIVE_HAS_NEON_TU 1
+#endif
+
 namespace cykive {
 
 struct CpuFeatures {

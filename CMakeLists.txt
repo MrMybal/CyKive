@@ -33,6 +33,44 @@ if(CYKIVE_BUILD_LIBFUZZER AND WIN32 AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# Cyngine build conditions (docs/BuildManifest.md). The engine compiles CyKive's sources itself;
+# these options reproduce its compiler options and its four build tiers in a standalone build.
+option(CYKIVE_CYNGINE_STRICT "Compile CyKive targets with the warning, floating-point and C runtime options of Cyngine (Clang only)" OFF)
+set(CYKIVE_CYNGINE_TIER "" CACHE STRING "Reproduce a Cyngine build tier: empty, Debug, Development, Test or Shipping (implies CYKIVE_CYNGINE_STRICT)")
+set_property(CACHE CYKIVE_CYNGINE_TIER PROPERTY STRINGS "" Debug Development Test Shipping)
+if(NOT CYKIVE_CYNGINE_TIER STREQUAL "")
+    if(NOT CYKIVE_CYNGINE_TIER MATCHES "^(Debug|Development|Test|Shipping)$")
+        message(FATAL_ERROR "CYKIVE_CYNGINE_TIER must be empty, Debug, Development, Test or Shipping (got '${CYKIVE_CYNGINE_TIER}')")
+    endif()
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR "CYKIVE_CYNGINE_TIER is for a standalone CyKive build only")
+    endif()
+    if(CYKIVE_SANITIZE_ADDRESS OR CYKIVE_BUILD_LIBFUZZER)
+        message(FATAL_ERROR "CYKIVE_CYNGINE_TIER does not combine with the sanitizers or libFuzzer")
+    endif()
+    set(CYKIVE_CYNGINE_STRICT ON)
+    # The tier alone decides optimisation and NDEBUG, whatever CMAKE_BUILD_TYPE says.
+    foreach(_cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+        set(CMAKE_CXX_FLAGS_${_cfg} "")
+        set(CMAKE_EXE_LINKER_FLAGS_${_cfg} "")
+        set(CMAKE_SHARED_LINKER_FLAGS_${_cfg} "")
+    endforeach()
+endif()
+if(CYKIVE_CYNGINE_STRICT AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "CYKIVE_CYNGINE_STRICT needs Clang (clang-cl on Windows), as Cyngine does (found ${CMAKE_CXX_COMPILER_ID})")
+endif()
+
+# No floating-point contraction anywhere: a result must not depend on the compiler's choice to fuse.
+# MSVC's /fp:precise never contracts; Clang and GCC need it said (Clang contracts by default).
+set(CYKIVE_FP_CONTRACT_OFF "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if(MSVC)
+        set(CYKIVE_FP_CONTRACT_OFF /clang:-ffp-contract=off /clang:-fno-fast-math)
+    else()
+        set(CYKIVE_FP_CONTRACT_OFF -ffp-contract=off)
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyKiveTrace.cmake")
 
 function(cykive_apply_compiler_flags TARGET_NAME)
@@ -49,12 +87,22 @@ function(cykive_apply_compiler_flags TARGET_NAME)
             /permissive-
             /Zc:__cplusplus
             /utf-8
-            /fp:precise
             /bigobj
             /wd4100
         )
+        if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            # clang-cl takes its model from CYKIVE_FP_CONTRACT_OFF: Clang 23 rejects /fp:precise
+            # next to -ffp-contract=off (-Woverriding-option).
+            target_compile_options(${TARGET_NAME} PRIVATE /fp:precise)
+        endif()
         if(CYKIVE_SANITIZE_ADDRESS)
             target_compile_options(${TARGET_NAME} PUBLIC /fsanitize=address)
+        endif()
+        if(CYKIVE_CYNGINE_STRICT)
+            target_compile_options(${TARGET_NAME} PRIVATE /WX /Zi /EHsc)
+            target_compile_definitions(${TARGET_NAME} PRIVATE _ITERATOR_DEBUG_LEVEL=0)
+            set_target_properties(${TARGET_NAME} PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+            target_link_options(${TARGET_NAME} PRIVATE /DEBUG)
         endif()
     else()
         target_compile_options(${TARGET_NAME} PRIVATE
@@ -69,6 +117,45 @@ function(cykive_apply_compiler_flags TARGET_NAME)
             target_compile_options(${TARGET_NAME} PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(${TARGET_NAME} PUBLIC -fsanitize=address,undefined)
         endif()
+        if(CYKIVE_CYNGINE_STRICT)
+            target_compile_options(${TARGET_NAME} PRIVATE -Werror -g -fno-omit-frame-pointer)
+            target_link_options(${TARGET_NAME} PRIVATE -fuse-ld=lld)
+            # Cyngine links libstdc++ into the executable; not when the shared trace runtime (another
+            # C++ shared library) shares the process: one copy of libstdc++ only.
+            get_target_property(_type ${TARGET_NAME} TYPE)
+            if(_type STREQUAL "EXECUTABLE" AND NOT CYKIVE_TRACE)
+                target_link_options(${TARGET_NAME} PRIVATE -static-libstdc++ -static-libgcc)
+            endif()
+        endif()
+    endif()
+    if(CYKIVE_FP_CONTRACT_OFF)
+        target_compile_options(${TARGET_NAME} PRIVATE ${CYKIVE_FP_CONTRACT_OFF})
+    endif()
+    cykive_apply_cyngine_tier(${TARGET_NAME})
+endfunction()
+
+# cykive_apply_cyngine_tier(<target>): optimisation and definitions of a Cyngine build tier.
+function(cykive_apply_cyngine_tier TARGET_NAME)
+    if(CYKIVE_CYNGINE_TIER STREQUAL "")
+        return()
+    endif()
+    string(TOUPPER "${CYKIVE_CYNGINE_TIER}" _tier)
+    target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_BUILD_${_tier}=1)
+    if(CYKIVE_CYNGINE_TIER MATCHES "^(Debug|Development)$")
+        target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_ASSERTS=1)
+    else()
+        target_compile_definitions(${TARGET_NAME} PRIVATE CYNGINE_ASSERTS=0 NDEBUG)
+    endif()
+    if(CYKIVE_CYNGINE_TIER STREQUAL "Debug")
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/Od,-O0>)
+    elseif(CYKIVE_CYNGINE_TIER STREQUAL "Shipping")
+        # ThinLTO: the archiver must be llvm-lib / llvm-ar (the Cyngine toolchain file sets them).
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/clang:-O3,-O3> -flto=thin)
+        if(NOT MSVC)
+            target_link_options(${TARGET_NAME} PRIVATE -flto=thin)
+        endif()
+    else()
+        target_compile_options(${TARGET_NAME} PRIVATE $<IF:$<BOOL:${MSVC}>,/O2,-O2>)
     endif()
 endfunction()
 

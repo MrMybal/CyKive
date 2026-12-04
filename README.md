@@ -76,6 +76,8 @@ Link `CyKive::Core`, `CyKive::Json` or `CyKive::BitStream` separately when appro
 
 Product options default to `OFF`: `CYKIVE_BUILD_TESTS`, `CYKIVE_BUILD_CLI`, `CYKIVE_BUILD_EXAMPLES`, `CYKIVE_BUILD_MEASUREMENTS`, `CYKIVE_BUILD_BENCHMARKS`, `CYKIVE_BUILD_LIBFUZZER` (Clang), `CYKIVE_WITH_LZ4`, `CYKIVE_WITH_ZSTD` and `CYKIVE_SANITIZE_ADDRESS`. `python scripts/ci.py` runs every configuration whose toolchain is installed (MSVC, ASan, Clang, GCC in WSL, Android NDK, fuzzing, install check) and prints a summary.
 
+`python scripts/validate_cyngine.py` builds and tests CyKive as the Cyngine engine compiles it (its Clang 23, its options through `CYKIVE_CYNGINE_STRICT`, its four tiers through `CYKIVE_CYNGINE_TIER`); the [build manifest](docs/BuildManifest.md) lists what a build system that compiles the sources itself must know.
+
 Run `build/release/cykive_example_BasicSerialization` (add `.exe` on Windows) for a binary/JSON round trip. Other [examples](examples/) cover migrations, reflection and prefab/network deltas.
 
 Python 3 is needed for the optional build/validation scripts. The C++ build and reading the manual need no Node.js. The separate [documentation toolchain](.CyDocBuild/README.md) uses Node.js 22+ and pins **CyDoc 0.2.0**.
