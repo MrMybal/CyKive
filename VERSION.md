@@ -1,4 +1,4 @@
-# CyKive 0.4.0
+# CyKive 0.4.1
 
 [Français](VERSION.fr.md)
 
@@ -9,9 +9,19 @@
 - Binary serialization, schema evolution, unknown-field retention and explicit migration chains.
 - JSON/JSONC, typed and dynamic conversion, runtime reflection, bitstreams and recursive deltas.
 - Optional CLI and examples, with exported CMake targets.
-- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.4.0** product version.
+- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.4.1** product version.
 
 The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separate from the library version and each application's `TypeSchema<T>::kVersion`. Keep persistent type names and field IDs stable.
+
+## 0.4.1: Cyngine build conditions, CyInsightLib 0.1.1
+
+- Validated against CySokl 0.3.1, CySkalyr 0.11.1 and CyInsightLib 0.1.1, with the same frozen bytes. The format, the API and the CySkalyr schemas are unchanged.
+- The optional trace pins CyInsightLib 0.1.1 (`find_package` / `find_dependency(CyInsightLib 0.1.1)`, revision `bc844721f2c1be0d037cc506be4f7d0d921329a4` when it is fetched).
+- `CYKIVE_CYNGINE_STRICT` and `CYKIVE_CYNGINE_TIER` (Debug, Development, Test, Shipping) reproduce the Cyngine engine's compiler options and build tiers; `python scripts/validate_cyngine.py` builds CySokl, CySkalyr and CyKive with the engine's Clang 23.1.7 for each tier, on Windows and Linux. See `docs/BuildManifest.md`.
+- No floating-point contraction under Clang (`-ffp-contract=off`); clang-cl no longer receives `/fp:precise`, which Clang 23 rejects next to it.
+- Without CyKive's CMake targets, `CYKIVE_TRACE_ENABLED` follows `CYINSIGHTLIB_ENABLED`, and `CYKIVE_HAS_AVX2_TU` / `CYKIVE_HAS_NEON_TU` are deduced from the architecture.
+- Fix: a traced Windows build copies the shared CyInsightLib runtime beside the executables once, through one target; a copy after each link let parallel links write the same DLL at the same time and fail ("Permission denied").
+- Fix: a traced build under Clang with `-Wpedantic` (Linux) no longer fails on the `__COUNTER__` of CyInsightLib's macros (C2y extension in Clang 23): CyKive's targets get `-Wno-c2y-extensions` when the compiler knows it.
 
 ## 0.4.0: CySkalyr schemas, lot 1
 

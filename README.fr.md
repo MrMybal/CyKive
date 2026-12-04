@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.4.0</strong></a><br><strong>En développement</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>CyKive 0.4.1</strong></a><br><strong>En développement</strong></p>
       <sub>Distribution des sources</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 Une **bibliothèque C++20 autonome de sérialisation, de versionnement des schémas et de réflexion**, destinée aux développeurs d'applications, de moteurs et d'outils. Une seule déclaration de schéma permet de produire des sauvegardes binaires, du JSON lisible, des migrations, une inspection dynamique et des mises à jour différentielles. La bibliothèque n'impose aucune dépendance externe.
 
-> **En développement · 0.4.0**
+> **En développement · 0.4.1**
 >
 > L'implémentation initiale est disponible sous forme de sources. Consultez les [notes de version et limites](VERSION.fr.md) avant intégration et signalez les problèmes dans le [suivi des issues](https://github.com/MrMybal/CyKive/issues).
 
@@ -93,7 +93,7 @@ CyKive utilise la [licence MIT](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Bibliothèque · sources | Licence · texte | Utilisation / périmètre |
 | --- | --- | --- |
 | Bibliothèque C++ CyKive | [MIT](LICENSE) | Core, JSON, BitStream et CLI ; aucune bibliothèque tierce obligatoire à l'exécution. |
-| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/fc67532b4e4d4a848820e537b594ccb003ef3895/LICENSE) | Runtime partagé de suivi optionnel, uniquement avec `CYKIVE_TRACE=ON`. |
+| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/bc844721f2c1be0d037cc506be4f7d0d921329a4/LICENSE) | Runtime partagé de suivi optionnel, uniquement avec `CYKIVE_TRACE=ON`. |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [Notice MIT](Documentation/DocData/assets/CyDoc-LICENSE.txt) | Lecteur du manuel et génération documentaire ; indépendants de la bibliothèque C++. |
 | [marked](https://github.com/markedjs/marked) | [MIT](https://github.com/markedjs/marked/blob/v17.0.6/LICENSE.md) | Compilation Markdown lors de la génération. |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT](https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE) | Coloration du code lors de la génération. |

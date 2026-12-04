@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.4.0</strong></a><br><strong>Development</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.4.1</strong></a><br><strong>Development</strong></p>
       <sub>Source distribution</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 A standalone **C++20 serialization, schema versioning and reflection library** for application, engine and tools developers. One schema declaration supports binary saves, readable JSON, migrations, runtime inspection and delta updates. The library has no mandatory external dependencies.
 
-> **Development · 0.4.0**
+> **Development · 0.4.1**
 >
 > The initial implementation is available as source. Review the [version notes and limitations](VERSION.md) before integration and report problems in the [issue tracker](https://github.com/MrMybal/CyKive/issues).
 
@@ -93,7 +93,7 @@ CyKive uses the [MIT license](LICENSE). Copyright © 2026 MrMybal CyberAlien.
 | Library · source | License · text | Use / scope |
 | --- | --- | --- |
 | CyKive C++ library | [MIT](LICENSE) | Core, JSON, BitStream and CLI; no mandatory third-party runtime library. |
-| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/fc67532b4e4d4a848820e537b594ccb003ef3895/LICENSE) | Optional shared tracing runtime, only with `CYKIVE_TRACE=ON`. |
+| [CyInsightLib](https://github.com/MrMybal/CyInsightLib) | [MIT](https://github.com/MrMybal/CyInsightLib/blob/bc844721f2c1be0d037cc506be4f7d0d921329a4/LICENSE) | Optional shared tracing runtime, only with `CYKIVE_TRACE=ON`. |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT notice](Documentation/DocData/assets/CyDoc-LICENSE.txt) | Manual reader and documentation tool; separate from the C++ library. |
 | [marked](https://github.com/markedjs/marked) | [MIT](https://github.com/markedjs/marked/blob/v17.0.6/LICENSE.md) | Build-time Markdown compilation. |
 | [PrismJS](https://github.com/PrismJS/prism) | [MIT](https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE) | Build-time code highlighting. |

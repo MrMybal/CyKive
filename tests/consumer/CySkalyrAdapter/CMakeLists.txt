@@ -2,7 +2,7 @@
 # (used by scripts/ci.py, step "cyskalyr-install", and by scripts/install_prefixes.py):
 #   cmake -S tests/consumer/CySkalyrAdapter -B build/consumer-cyskalyr \
 #         -DCMAKE_PREFIX_PATH="<cykive prefix>;<cyskalyr prefix>;<cysokl prefix>" \
-#         [-DCYKIVE_EXPECTED_VERSION=0.4.0]
+#         [-DCYKIVE_EXPECTED_VERSION=0.4.1]
 cmake_minimum_required(VERSION 3.24)
 project(CyKiveCySkalyrConsumer LANGUAGES CXX)
 

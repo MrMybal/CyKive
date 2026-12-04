@@ -8,13 +8,13 @@ target_compile_definitions(cykive_trace INTERFACE CYKIVE_TRACE_ENABLED=$<BOOL:${
 
 if(CYKIVE_TRACE)
     if(NOT TARGET CyInsightLib::CyInsightLib)
-        find_package(CyInsightLib 0.1.0 CONFIG QUIET)
+        find_package(CyInsightLib 0.1.1 CONFIG QUIET)
     endif()
     if(NOT TARGET CyInsightLib::CyInsightLib)
         include(FetchContent)
         FetchContent_Declare(CyInsightLib
             GIT_REPOSITORY https://github.com/MrMybal/CyInsightLib.git
-            GIT_TAG fc67532b4e4d4a848820e537b594ccb003ef3895
+            GIT_TAG bc844721f2c1be0d037cc506be4f7d0d921329a4 # v0.1.1
             GIT_SUBMODULES "")
         function(cykive_provide_insight)
             set(BUILD_SHARED_LIBS ON)
@@ -40,14 +40,24 @@ if(CYKIVE_TRACE)
         $<INSTALL_INTERFACE:$<TARGET_NAME_IF_EXISTS:CyInsightLib::CyInsightLib>>)
 endif()
 
+# Copies the shared trace runtime beside CyKive's executables (Windows has no run path). One copy
+# for all of them: a POST_BUILD copy per executable lets parallel links write the same DLL at the
+# same time ("Permission denied"). Every CyKive executable shares one output directory: the
+# directory of the first one registered.
 function(cykive_deploy_trace_runtime target)
     if(WIN32 AND CYKIVE_TRACE)
         get_target_property(runtime_type CyInsightLib::CyInsightLib TYPE)
         if(runtime_type STREQUAL "SHARED_LIBRARY")
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:CyInsightLib::CyInsightLib> $<TARGET_FILE_DIR:${target}>
-                VERBATIM)
+            if(NOT TARGET cykive_deploy_trace_runtime)
+                # $<TARGET_FILE:...> makes the copy wait for the runtime; $<TARGET_FILE_DIR:...>
+                # adds no dependency on the executable (CMP0112), so there is no cycle.
+                add_custom_target(cykive_deploy_trace_runtime
+                    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${target}>
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        $<TARGET_FILE:CyInsightLib::CyInsightLib> $<TARGET_FILE_DIR:${target}>
+                    VERBATIM)
+            endif()
+            add_dependencies(${target} cykive_deploy_trace_runtime)
         endif()
     endif()
 endfunction()

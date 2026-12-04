@@ -3,7 +3,7 @@
 set(CYKIVE_TRACE @CYKIVE_TRACE@)
 if(CYKIVE_TRACE)
     include(CMakeFindDependencyMacro)
-    find_dependency(CyInsightLib 0.1.0 CONFIG)
+    find_dependency(CyInsightLib 0.1.1 CONFIG)
 endif()
 
 # Optional compression codecs (CyKive::Lz4 / CyKive::Zstd) were exported only when CyKive was

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(CyKive
-    VERSION 0.4.0
+    VERSION 0.4.1
     DESCRIPTION "Standalone C++20 serialization, eternal versioning, and reflection library"
     LANGUAGES CXX
 )
@@ -71,6 +71,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
+# CyInsightLib's macros (CYI_LOG, expanded by CYKIVE_TRACE_ERROR in cykive/core/Status.h) use
+# __COUNTER__, which Clang 23 reports under -Wpedantic as a C2y extension.
+set(CYKIVE_COUNTER_WARNING_OFF "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    include(CheckCXXCompilerFlag)
+    # Test the positive form: compilers accept any unknown -Wno-... silently.
+    check_cxx_compiler_flag(-Wc2y-extensions CYKIVE_HAS_WC2Y_EXTENSIONS)
+    if(CYKIVE_HAS_WC2Y_EXTENSIONS)
+        set(CYKIVE_COUNTER_WARNING_OFF -Wno-c2y-extensions)
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CyKiveTrace.cmake")
 
 function(cykive_apply_compiler_flags TARGET_NAME)
@@ -130,6 +142,9 @@ function(cykive_apply_compiler_flags TARGET_NAME)
     endif()
     if(CYKIVE_FP_CONTRACT_OFF)
         target_compile_options(${TARGET_NAME} PRIVATE ${CYKIVE_FP_CONTRACT_OFF})
+    endif()
+    if(CYKIVE_COUNTER_WARNING_OFF)
+        target_compile_options(${TARGET_NAME} PRIVATE ${CYKIVE_COUNTER_WARNING_OFF})
     endif()
     cykive_apply_cyngine_tier(${TARGET_NAME})
 endfunction()

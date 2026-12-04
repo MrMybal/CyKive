@@ -56,7 +56,9 @@ CySkalyr; the compiled sources never do.
 
 Nothing beyond the module's options and the table above. Under Clang (and clang-cl) CyKive is
 compiled with `-ffp-contract=off -fno-fast-math` and never `/fp:precise` next to them (Clang 23
-rejects the pair). CyKive does not use `__COUNTER__`.
+rejects the pair). With the trace on, CyInsightLib's macros expanded by CyKive's headers use
+`__COUNTER__`: under `-Wpedantic`, Clang 23 needs `-Wno-c2y-extensions` (CyKive's CMake adds it to
+its own targets when the compiler knows the option; a user with `-Wpedantic` and the trace on needs it too).
 
 ## Shader programs
 
@@ -70,9 +72,9 @@ None.
 
 | Library | Version | Revision validated | Needed |
 |---|---|---|---|
-| CySokl | 0.3 (through CySkalyr) | `db9846efdb2c98a8ebfc3a66fae120ea63e78bb2` (0.3.0) | only for the CySkalyr schema adapter |
-| CySkalyr | 0.9 or later 0.x (`find_package(CySkalyr 0.9)`) | `b4f0ab17dd084d68ef076300d04953c19e4a944f` (0.11.0) | only for the CySkalyr schema adapter |
-| CyInsightLib | 0.1.0 | `fc67532b4e4d4a848820e537b594ccb003ef3895` | only when `CYKIVE_TRACE_ENABLED` is 1, as one shared runtime for the whole process |
+| CySokl | the one CySkalyr asks for (0.3.1 for CySkalyr 0.11.1) | `b9a4545725c749f9423e568a0be0f49d4e69491f` (0.3.1) | only for the CySkalyr schema adapter |
+| CySkalyr | 0.9 or later 0.x (`find_package(CySkalyr 0.9)`) | `24ba251218c2eb33ded0c35f72d2fa1ba6d750be` (0.11.1) | only for the CySkalyr schema adapter |
+| CyInsightLib | 0.1.1 | `bc844721f2c1be0d037cc506be4f7d0d921329a4` (tag `v0.1.1`) | only when `CYKIVE_TRACE_ENABLED` is 1, as one shared runtime for the whole process |
 
 The core, JSON and bit-stream libraries depend on the C++ standard library only.
 

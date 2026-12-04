@@ -1,4 +1,4 @@
-# CyKive 0.4.0
+# CyKive 0.4.1
 
 [English](VERSION.md)
 
@@ -9,9 +9,19 @@
 - Sérialisation binaire, évolution des schémas, conservation des champs inconnus et migrations explicites chaînées.
 - JSON/JSONC, conversions typées et dynamiques, réflexion à l'exécution, flux de bits et deltas récursifs.
 - CLI et exemples optionnels, avec cibles CMake exportées.
-- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.4.0** du produit.
+- Manuel anglais/français généré avec **CyDoc 0.2.0**, distinct de la version **CyKive 0.4.1** du produit.
 
 Le format binaire est en version **1**, avec les octets magiques `CYKIVE\0\x01`. Il est indépendant de la version de la bibliothèque et du `TypeSchema<T>::kVersion` de chaque application. Gardez stables les noms des types persistants et les identifiants des champs.
+
+## 0.4.1 : conditions de construction de Cyngine, CyInsightLib 0.1.1
+
+- Validé avec CySokl 0.3.1, CySkalyr 0.11.1 et CyInsightLib 0.1.1, avec les mêmes octets figés. Le format, l'API et les schémas CySkalyr sont inchangés.
+- Le suivi optionnel épingle CyInsightLib 0.1.1 (`find_package` / `find_dependency(CyInsightLib 0.1.1)`, révision `bc844721f2c1be0d037cc506be4f7d0d921329a4` lorsqu'il est récupéré).
+- `CYKIVE_CYNGINE_STRICT` et `CYKIVE_CYNGINE_TIER` (Debug, Development, Test, Shipping) reproduisent les options de compilation et les paliers du moteur Cyngine ; `python scripts/validate_cyngine.py` construit CySokl, CySkalyr et CyKive avec le Clang 23.1.7 du moteur pour chaque palier, sous Windows et Linux. Voir `docs/BuildManifest.md`.
+- Aucune contraction flottante sous Clang (`-ffp-contract=off`) ; clang-cl ne reçoit plus `/fp:precise`, que Clang 23 refuse à côté.
+- Sans les cibles CMake de CyKive, `CYKIVE_TRACE_ENABLED` suit `CYINSIGHTLIB_ENABLED`, et `CYKIVE_HAS_AVX2_TU` / `CYKIVE_HAS_NEON_TU` sont déduits de l'architecture.
+- Correctif : une construction Windows avec suivi copie le runtime partagé CyInsightLib à côté des exécutables une seule fois, par une cible ; une copie après chaque édition de liens laissait des éditions de liens parallèles écrire la même DLL en même temps et échouer (« Permission denied »).
+- Correctif : une construction avec suivi sous Clang avec `-Wpedantic` (Linux) n'échoue plus sur le `__COUNTER__` des macros de CyInsightLib (extension C2y dans Clang 23) : les cibles de CyKive reçoivent `-Wno-c2y-extensions` quand le compilateur le connaît.
 
 ## 0.4.0 : schémas CySkalyr, lot 1
 

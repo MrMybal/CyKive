@@ -5,7 +5,7 @@ description: Capture CyKive timings, byte counts and errors in an application-ow
 section: Manual
 parent: overview
 order: 65
-revision: 1
+revision: 2
 ---
 
 ## Enable tracing {#build}
@@ -17,7 +17,7 @@ cmake -S . -B build/trace -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCYKIVE_TR
 cmake --build build/trace
 ```
 
-The build reuses an existing `CyInsightLib::CyInsightLib` target or installed package. Otherwise it fetches revision `fc67532b4e4d4a848820e537b594ccb003ef3895` from the private [CyInsightLib repository](https://github.com/MrMybal/CyInsightLib). Use your Git credential manager. `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB` can point at an offline checkout of this revision.
+The build reuses an existing `CyInsightLib::CyInsightLib` target or installed package. Otherwise it fetches revision `bc844721f2c1be0d037cc506be4f7d0d921329a4` from the private [CyInsightLib repository](https://github.com/MrMybal/CyInsightLib). Use your Git credential manager. `FETCHCONTENT_SOURCE_DIR_CYINSIGHTLIB` can point at an offline checkout of this revision.
 
 Only CyKive targets receive these settings. CySkalyr, CySokl and compression libraries are not instrumented by this integration. The fetched runtime is shared, with one runtime per process.
 
@@ -50,7 +50,7 @@ session.Stop();
 
 Check `tracing` and `bytes` independently. An empty `config.file` enables live-only collection. Call `Read()` from the control/UI thread, outside measured work; with `background_thread=false`, call `Pump()` explicitly. Close measured scopes and join workers before stopping. Keep modules with trace descriptors loaded until then, and never manage a session in `DllMain`. The library creates no session and chooses no file.
 
-A traced installed CyKive package finds the common CyInsightLib package. The fetched SDK is installed alongside CyKive; an existing provider must be deployed separately. Windows CLI/test targets copy the shared runtime DLL beside them. Other applications must deploy it too. Linux/Android packaging must resolve the same runtime through the application's loader paths. See the [integration guide](https://github.com/MrMybal/CyInsightLib/blob/fc67532b4e4d4a848820e537b594ccb003ef3895/docs/Integration.md).
+A traced installed CyKive package finds the common CyInsightLib package. The fetched SDK is installed alongside CyKive; an existing provider must be deployed separately. Windows CLI/test targets copy the shared runtime DLL beside them. Other applications must deploy it too. Linux/Android packaging must resolve the same runtime through the application's loader paths. See the [integration guide](https://github.com/MrMybal/CyInsightLib/blob/bc844721f2c1be0d037cc506be4f7d0d921329a4/docs/Integration.md).
 
 ## Recorded operations {#events}
 
