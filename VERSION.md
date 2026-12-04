@@ -1,4 +1,4 @@
-# CyKive 0.4.1
+# CyKive 0.5.0
 
 [Français](VERSION.fr.md)
 
@@ -9,9 +9,16 @@
 - Binary serialization, schema evolution, unknown-field retention and explicit migration chains.
 - JSON/JSONC, typed and dynamic conversion, runtime reflection, bitstreams and recursive deltas.
 - Optional CLI and examples, with exported CMake targets.
-- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.4.1** product version.
+- English/French manual generated with **CyDoc 0.2.0**, separate from the **CyKive 0.5.0** product version.
 
 The binary wire format is **1**, with magic bytes `CYKIVE\0\x01`. This is separate from the library version and each application's `TypeSchema<T>::kVersion`. Keep persistent type names and field IDs stable.
+
+## 0.5.0: CySkalyr 0.12, `Vec3A` schema (lot 2)
+
+- `<cykive/reflect/CySkalyrAdapters.h>` gives a schema to `cyskalyr::Vec3A`, the register vector of CySkalyr 0.12 (16 bytes, which CySkalyr pins as `CySkalyr.Vec3A`): fields 1 `x`, 2 `y`, 3 `z` (f32), version 1, the payload of a `Vec3` under its own name. Its fourth float, `padding`, is not a component: it is never written, and reading leaves it as it is (0 in a new value, the padding of `Vec3A{}`). The layout guard names all four members.
+- The schema exists only with a CySkalyr that has the type: `CYKIVE_CYSKALYR_HAS_VEC3A` is 1 when `<cyskalyr/linear/Vec3A.h>` is found, else 0. The package still accepts CySkalyr 0.9 or any later 0.x, with the 43 schemas of 0.4.
+- `Vec3Wide` and `Mat3Wide` (four lanes for computation) have no stable name in CySkalyr and get no schema.
+- Validated against CySokl 0.3.1 and CySkalyr 0.12.0; the 43 existing documents keep their frozen bytes.
 
 ## 0.4.1: Cyngine build conditions, CyInsightLib 0.1.1
 

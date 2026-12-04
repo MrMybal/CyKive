@@ -9,7 +9,8 @@
 //
 // Enabled with the CMake option CYKIVE_WITH_CYSKALYR=ON; link CyKive::CySkalyr (which brings
 // CySkalyr::CySkalyr, 0.9 or later). Not included by cykive/CyKive.h. Templates and inline code
-// only: nothing to link besides CySkalyr itself.
+// only: nothing to link besides CySkalyr itself. The lot 2 schema (Vec3A) exists only with a
+// CySkalyr that has the type (0.12 or later): CYKIVE_CYSKALYR_HAS_VEC3A is then 1, else 0.
 //
 // Format rules (permanent once a file is written; see docs/ConsumerHandoff.md):
 //   - a type gets a schema only if CySkalyr pins its name with CY_STABLE_TYPE_NAME; the schema
@@ -58,7 +59,11 @@
 //   Color / Color8                    1 r, 2 g, 3 b, 4 a (a = 1 / 255)          f32 / u8
 //   Hsv                               1 hue, 2 saturation, 3 value              f32
 //   SectorCoord                       1 x, 2 y, 3 z                             i64
+//   Vec3A (lot 2, CySkalyr 0.12+)     1 x, 2 y, 3 z                             f32
 // The f32 geometry types hold Vec3 / Quat / f32, their D twins DVec3 / DQuat / f64.
+// Vec3A is written with the fields of Vec3 under its own name; its fourth float, `padding`, is not
+// a component (CySkalyr never compares or hashes it): it is not written and reading leaves it as
+// it is (0 in a value read as a new object, the padding of Vec3A{}).
 
 #include <cysokl/types/TypeId.h>
 #include <cyskalyr/extra/Color.h>
@@ -80,6 +85,12 @@
 #include <cyskalyr/linear/Vec4.h>
 #include <cyskalyr/lwc/Sectors.h>
 #include <cyskalyr/lwc/WorldRigidTransform.h>
+#if __has_include(<cyskalyr/linear/Vec3A.h>)
+#include <cyskalyr/linear/Vec3A.h>
+#define CYKIVE_CYSKALYR_HAS_VEC3A 1
+#else
+#define CYKIVE_CYSKALYR_HAS_VEC3A 0
+#endif
 
 #include <cstdint>
 #include <string_view>
@@ -164,6 +175,18 @@ struct XyzwFields {
         s.template field<2>("y", &T::y).defaultValue(d.y);
         s.template field<3>("z", &T::z).defaultValue(d.z);
         s.template field<4>("w", &T::w).defaultValue(d.w);
+    }
+};
+
+// Vec3A: the fields of Vec3. The layout guard also names `padding`, the fourth member, which is
+// never written (it belongs to no value, see linear/Vec3A.h).
+struct Vec3AFields {
+    template <typename T>
+    static constexpr bool kLayout = hasExactly<T, Member<float, &T::x>, Member<float, &T::y>, Member<float, &T::z>,
+                                               Member<float, &T::padding>>();
+    template <typename T>
+    static void describe(auto& s) {
+        XyzFields<float>::template describe<T>(s);
     }
 };
 
@@ -450,6 +473,11 @@ CYKIVE_DETAIL_CYSKALYR_SCHEMA(DTriangle, detail::cyskalyr_schema::TriangleFields
 CYKIVE_DETAIL_CYSKALYR_SCHEMA(Color, detail::cyskalyr_schema::RgbaFields<float>);
 CYKIVE_DETAIL_CYSKALYR_SCHEMA(Color8, detail::cyskalyr_schema::RgbaFields<std::uint8_t>);
 CYKIVE_DETAIL_CYSKALYR_SCHEMA(Hsv, detail::cyskalyr_schema::HsvFields);
+
+// ---- Lot 2: the register vector of CySkalyr 0.12 (linear/Vec3A.h) --------------------------
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+CYKIVE_DETAIL_CYSKALYR_SCHEMA(Vec3A, detail::cyskalyr_schema::Vec3AFields);
+#endif
 
 #undef CYKIVE_DETAIL_CYSKALYR_SCHEMA
 

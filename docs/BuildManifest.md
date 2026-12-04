@@ -50,7 +50,8 @@ Other architectures compile `SimdScalar.cpp` only.
 
 `cykive/reflect/CySkalyrAdapters.h` is header-only: it gives a schema to the CySkalyr types under
 the stable names of `cysokl::typeName<T>()`. It is the only file of CyKive that includes CySokl or
-CySkalyr; the compiled sources never do.
+CySkalyr; the compiled sources never do. It defines `CYKIVE_CYSKALYR_HAS_VEC3A` itself (1 when
+`<cyskalyr/linear/Vec3A.h>` exists, CySkalyr 0.12 or later, and the `CySkalyr.Vec3A` schema with it).
 
 ## Compiler options
 
@@ -72,8 +73,8 @@ None.
 
 | Library | Version | Revision validated | Needed |
 |---|---|---|---|
-| CySokl | the one CySkalyr asks for (0.3.1 for CySkalyr 0.11.1) | `b9a4545725c749f9423e568a0be0f49d4e69491f` (0.3.1) | only for the CySkalyr schema adapter |
-| CySkalyr | 0.9 or later 0.x (`find_package(CySkalyr 0.9)`) | `24ba251218c2eb33ded0c35f72d2fa1ba6d750be` (0.11.1) | only for the CySkalyr schema adapter |
+| CySokl | the one CySkalyr asks for (0.3.1 for CySkalyr 0.12.0) | `a2a6c2db879d62883dbf362215f814ddb6dfc73e` (0.3.1) | only for the CySkalyr schema adapter |
+| CySkalyr | 0.9 or later 0.x (`find_package(CySkalyr 0.9)`) | `a1414a456c77c6c38cd94f8012d2d67cb36ef8bf` (0.12.0) | only for the CySkalyr schema adapter |
 | CyInsightLib | 0.1.1 | `bc844721f2c1be0d037cc506be4f7d0d921329a4` (tag `v0.1.1`) | only when `CYKIVE_TRACE_ENABLED` is 1, as one shared runtime for the whole process |
 
 The core, JSON and bit-stream libraries depend on the C++ standard library only.

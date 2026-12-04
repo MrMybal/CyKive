@@ -40,8 +40,13 @@ using CySkalyrLot1 = std::tuple<cyskalyr::Vec2, cyskalyr::DVec2, cyskalyr::IVec2
                                 cyskalyr::Triangle, cyskalyr::DTriangle, cyskalyr::Color, cyskalyr::Color8,
                                 cyskalyr::Hsv>;
 static_assert(std::tuple_size_v<CySkalyrLot1> == 40, "lot 1 has 40 types");
-using AllCySkalyrTypes =
-    decltype(std::tuple_cat(std::declval<CySkalyrLot0>(), std::declval<CySkalyrLot1>()));
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+using CySkalyrLot2 = std::tuple<cyskalyr::Vec3A>; // CySkalyr 0.12+
+#else
+using CySkalyrLot2 = std::tuple<>;
+#endif
+using AllCySkalyrTypes = decltype(std::tuple_cat(std::declval<CySkalyrLot0>(), std::declval<CySkalyrLot1>(),
+                                                 std::declval<CySkalyrLot2>()));
 
 template <typename Tuple, size_t... I>
 consteval bool allHaveSchemas(std::index_sequence<I...>) {
@@ -67,6 +72,9 @@ constexpr std::string_view kExpectedNames[] = {
     "CySkalyr.Obb",            "CySkalyr.DObb",            "CySkalyr.Triangle",
     "CySkalyr.DTriangle",      "CySkalyr.Color",           "CySkalyr.Color8",
     "CySkalyr.Hsv",
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+    "CySkalyr.Vec3A",
+#endif
 };
 static_assert(std::size(kExpectedNames) == std::tuple_size_v<AllCySkalyrTypes>);
 
@@ -97,6 +105,12 @@ using WRT = cyskalyr::WorldRigidTransform;
 static_assert(!guard::hasExactly<WRT, guard::Member<cyskalyr::DVec3, &WRT::translation>,
                                  guard::Member<cyskalyr::Quat, &WRT::rotation>>(),
               "rotation comes first in WorldRigidTransform");
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+using V3A = cyskalyr::Vec3A;
+static_assert(guard::hasExactly<V3A, guard::Member<float, &V3A::x>, guard::Member<float, &V3A::y>,
+                                guard::Member<float, &V3A::z>, guard::Member<float, &V3A::padding>>(),
+              "the guard of Vec3A names its four members, padding included");
+#endif
 
 // Calls f.template operator()<T>() for every type T of the tuple.
 template <typename Tuple, typename F>
@@ -605,7 +619,7 @@ std::vector<FieldRow> expectedTable(std::string_view type) {
     if (t == "Vec2") return scalars({"x", "y"}, F32);
     if (t == "DVec2") return scalars({"x", "y"}, F64);
     if (t == "IVec2") return scalars({"x", "y"}, VS);
-    if (t == "Vec3") return scalars({"x", "y", "z"}, F32);
+    if (t == "Vec3" || t == "Vec3A") return scalars({"x", "y", "z"}, F32);
     if (t == "IVec3") return scalars({"x", "y", "z"}, VS);
     if (t == "Vec4" || t == "Quat") return scalars({"x", "y", "z", "w"}, F32);
     if (t == "DVec4") return scalars({"x", "y", "z", "w"}, F64);
@@ -1147,6 +1161,27 @@ struct TypeSchema<Scene> {
 };
 } // namespace cykive
 
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+namespace {
+struct SolverBody { // the 16-byte storage of a solver, as linear/Vec3A.h shows it
+    cyskalyr::Vec3A linear;
+    cyskalyr::Vec3A angular;
+};
+} // namespace
+
+namespace cykive {
+template <>
+struct TypeSchema<SolverBody> {
+    static constexpr std::string_view kTypeName = "test.cyskalyr.SolverBody";
+    static constexpr SchemaVersion kVersion = 1;
+    static void describe(auto& s) {
+        s.template field<1>("linear", &SolverBody::linear);
+        s.template field<2>("angular", &SolverBody::angular);
+    }
+};
+} // namespace cykive
+#endif
+
 namespace {
 
 bool sameScene(const Scene& a, const Scene& b) {
@@ -1238,6 +1273,9 @@ constexpr FrozenDigest kFrozenDigests[] = {
     {"CySkalyr.Color", 71, 0x5befcf19cdfddfe6ULL},
     {"CySkalyr.Color8", 61, 0x5dff94d31e58391dULL},
     {"CySkalyr.Hsv", 64, 0x5b19b4fbc035bc1dULL},
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+    {"CySkalyr.Vec3A", 64, 0x805b7a99b986e83aULL},
+#endif
 };
 // clang-format on
 
@@ -1321,6 +1359,65 @@ void testLot1FrozenBytes(test::TestContext& ctx) {
     CYKIVE_CHECK(ctx, json && json.value() == kGoldenTransformJson);
 }
 
+// ---- Lot 2: Vec3A ------------------------------------------------------------------------------
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+const std::string_view kGoldenVec3AJson =
+    R"({"__type":"CySkalyr.Vec3A","__version":1,"x":1.5,"y":-0.0,"z":{"__float":"Infinity"}})";
+
+// Vec3A is written as a Vec3 under its own name: the same payload, another type id in the header.
+// Its padding is never written, and reading gives the padding of Vec3A{}.
+void testLot2Vec3A(test::TestContext& ctx) {
+    using cyskalyr::Vec3;
+    using cyskalyr::Vec3A;
+    const float inf = std::numeric_limits<float>::infinity();
+    Vec3A a{1.5f, -0.0f, inf};
+    const auto clean = BinaryWriter::writeDocument(a);
+    a.padding = 7.0f; // what arithmetic may leave there
+    const auto dirty = BinaryWriter::writeDocument(a);
+    const auto asVec3 = BinaryWriter::writeDocument(Vec3{1.5f, -0.0f, inf});
+    CYKIVE_CHECK(ctx, clean && dirty && asVec3);
+    if (!clean || !dirty || !asVec3) return;
+    CYKIVE_CHECK(ctx, clean.value() == dirty.value());
+    CYKIVE_CHECK(ctx, clean.value().size() == asVec3.value().size() &&
+                          std::equal(clean.value().begin() + kFileHeaderSize, clean.value().end(),
+                                     asVec3.value().begin() + kFileHeaderSize));
+    FileHeader header;
+    CYKIVE_CHECK(ctx, decodeFileHeader(clean.value(), header) &&
+                          header.rootTypeId == typeIdFromName("CySkalyr.Vec3A") &&
+                          header.rootTypeId != typeIdFromName("CySkalyr.Vec3"));
+
+    const auto back = BinaryReader::readDocument<Vec3A>(dirty.value());
+    CYKIVE_CHECK(ctx, back && back.value() == a && std::bit_cast<uint32_t>(back.value().y) == 0x80000000U &&
+                          back.value().padding == 0.0f && back.value().xyz() == Vec3(1.5f, -0.0f, inf));
+
+    JsonWriteOptions compact;
+    compact.pretty = false;
+    const auto json = JsonWriter::writeToString(a, compact);
+    if (dumpRequested() && json) std::printf("%s\n", json.value().c_str());
+    CYKIVE_CHECK(ctx, json && json.value() == kGoldenVec3AJson);
+    const auto fromJson = JsonReader::readFromString<Vec3A>(kGoldenVec3AJson);
+    CYKIVE_CHECK(ctx, fromJson && fromJson.value() == a && fromJson.value().padding == 0.0f);
+
+    // A Vec3A member of an application struct is a nested CySkalyr.Vec3A, deltas included.
+    SolverBody body;
+    body.linear = Vec3A{1.0f, -2.0f, 3.0f};
+    body.angular = Vec3A{0.0f, 0.25f, -0.0f};
+    body.angular.padding = -1.0f;
+    const auto bodyBack = binaryRoundTrip(body, true);
+    CYKIVE_CHECK(ctx, bodyBack && bodyBack->linear == body.linear && bodyBack->angular == body.angular);
+    const auto bodyJson = jsonRoundTrip(body);
+    CYKIVE_CHECK(ctx, bodyJson && bodyJson->linear == body.linear && bodyJson->angular == body.angular);
+    SolverBody moved = body;
+    moved.linear.y = 5.0f;
+    moved.angular.padding = 9.0f; // not a component: no delta for it
+    const auto delta = DeltaCodec::encodeDelta(body, moved);
+    SolverBody replica = body;
+    CYKIVE_CHECK(ctx, delta && DeltaCodec::applyDeltaBytes(replica, delta.value()).isOk());
+    CYKIVE_CHECK(ctx, replica.linear == moved.linear && replica.angular == moved.angular &&
+                          replica.angular.padding == body.angular.padding);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -1337,5 +1434,8 @@ int main() {
     testSchemaEvolution(ctx);
     testFrozenBytes(ctx);
     testLot1FrozenBytes(ctx);
+#if CYKIVE_CYSKALYR_HAS_VEC3A
+    testLot2Vec3A(ctx);
+#endif
     return ctx.summary("CySkalyrAdapters");
 }

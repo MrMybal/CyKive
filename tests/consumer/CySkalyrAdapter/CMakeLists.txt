@@ -2,11 +2,11 @@
 # (used by scripts/ci.py, step "cyskalyr-install", and by scripts/install_prefixes.py):
 #   cmake -S tests/consumer/CySkalyrAdapter -B build/consumer-cyskalyr \
 #         -DCMAKE_PREFIX_PATH="<cykive prefix>;<cyskalyr prefix>;<cysokl prefix>" \
-#         [-DCYKIVE_EXPECTED_VERSION=0.4.1]
+#         [-DCYKIVE_EXPECTED_VERSION=0.5.0]
 cmake_minimum_required(VERSION 3.24)
 project(CyKiveCySkalyrConsumer LANGUAGES CXX)
 
-find_package(CyKive 0.4 CONFIG REQUIRED) # finds CySkalyr 0.9+ (and CySokl) through find_dependency
+find_package(CyKive 0.5 CONFIG REQUIRED) # finds CySkalyr 0.9+ (and CySokl) through find_dependency
 if(NOT TARGET CyKive::CySkalyr OR NOT TARGET CySkalyr::CySkalyr)
     message(FATAL_ERROR "CyKive::CySkalyr / CySkalyr::CySkalyr missing: was CyKive installed with CYKIVE_WITH_CYSKALYR=ON?")
 endif()

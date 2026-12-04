@@ -11,7 +11,7 @@
     </td>
     <td width="300" align="right" valign="top">
       <p><sub>Library license</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.4.1</strong></a><br><strong>Development</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.md"><strong>CyKive 0.5.0</strong></a><br><strong>Development</strong></p>
       <sub>Source distribution</sub>
     </td>
   </tr>
@@ -21,7 +21,7 @@
 
 A standalone **C++20 serialization, schema versioning and reflection library** for application, engine and tools developers. One schema declaration supports binary saves, readable JSON, migrations, runtime inspection and delta updates. The library has no mandatory external dependencies.
 
-> **Development · 0.4.1**
+> **Development · 0.5.0**
 >
 > The initial implementation is available as source. Review the [version notes and limitations](VERSION.md) before integration and report problems in the [issue tracker](https://github.com/MrMybal/CyKive/issues).
 

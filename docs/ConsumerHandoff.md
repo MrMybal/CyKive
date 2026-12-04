@@ -149,7 +149,7 @@ cmake -S CyKive -B CyKive/build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCY
 ```
 
 ```cmake
-find_package(CyKive 0.4 CONFIG REQUIRED)   # finds CySkalyr 0.9 (and CySokl) only when the adapter was installed
+find_package(CyKive 0.5 CONFIG REQUIRED)   # finds CySkalyr 0.9 (and CySokl) only when the adapter was installed
 target_link_libraries(my_lib PUBLIC CyKive::CyKive CyKive::CySkalyr)
 ```
 
@@ -164,7 +164,7 @@ CySkalyr / CySokl DLLs), `build/install-linux`, `build/install-linux-shared` and
 `build/install-android-arm64-v8a`. CyKive itself is static in all of them
 (`python scripts/install_prefixes.py` rebuilds them; an official prefix is never deleted: each is
 installed beside it, verified with `tests/consumer/CySkalyrAdapter`, then copied over file by file).
-A CyKive built without the option neither needs nor looks for CySkalyr. Since CyKive 0.4 the package asks for CySkalyr 0.9 or any later 0.x (the lot 1 types `RigidTransform`, `DRigidTransform` and `WorldRigidTransform` appeared in CySkalyr 0.9.0; validated against 0.9.0, 0.10.0, 0.11.0 and 0.11.1, with the same frozen bytes); a shared CySkalyr 0.7+ on Linux needs no `LD_LIBRARY_PATH` (its library carries a run path to CySokl). The CySkalyr target
+A CyKive built without the option neither needs nor looks for CySkalyr. Since CyKive 0.4 the package asks for CySkalyr 0.9 or any later 0.x (the lot 1 types `RigidTransform`, `DRigidTransform` and `WorldRigidTransform` appeared in CySkalyr 0.9.0; validated against 0.9.0, 0.10.0, 0.11.0, 0.11.1 and 0.12.0, with the same frozen bytes; the lot 2 schema, `Vec3A`, exists only with CySkalyr 0.12 or later: `CYKIVE_CYSKALYR_HAS_VEC3A` is then 1); a shared CySkalyr 0.7+ on Linux needs no `LD_LIBRARY_PATH` (its library carries a run path to CySokl). The CySkalyr target
 propagates `-ffp-contract=off` to GCC / Clang consumers (harmless for serialization).
 
 **Format rules** (permanent once a library has written a file):
@@ -205,7 +205,7 @@ type has exactly the described public data members, in this order and with these
 CySkalyr changes a type, every file that includes the header stops compiling until CyKive updates
 the schema on purpose, instead of silently writing another format.
 
-**Schemas** (lots 0 and 1; the frozen bytes and digests are in
+**Schemas** (lots 0, 1 and 2; the frozen bytes and digests are in
 `tests/CySkalyrAdaptersRegression.cpp`). All are version 1. Scalars are `Fixed32` (f32), `Fixed64`
 (f64), `VarIntSigned` (i32, i64) or `VarIntUnsigned` (u8); a CySkalyr type as a member is a nested
 `Struct`. Size is the document payload of `T{}` in bytes (integers are varints, so their size depends on the values): add the 40-byte file header for a whole
@@ -235,12 +235,19 @@ document, or 3 bytes for a field of another struct.
 | `CySkalyr.Color` / `Color8` | 1 `r`, 2 `g`, 3 `b`, 4 `a` | f32 (linear) / u8 (sRGB) | opaque black, `a = 1` / `255` | 31 / 20 (19 to 23) |
 | `CySkalyr.Hsv` | 1 `hue` (degrees), 2 `saturation`, 3 `value` | f32 | `(0, 0, 0)` | 24 |
 | `CySkalyr.SectorCoord` | 1 `x`, 2 `y`, 3 `z` | i64 | `(0, 0, 0)` | 15 (up to 42) |
+| `CySkalyr.Vec3A` (lot 2, CySkalyr 0.12+) | 1 `x`, 2 `y`, 3 `z` | f32 | `(0, 0, 0)` | 24 |
+
+`Vec3A` is written with the payload of a `Vec3` under its own name (another type id): a document
+of one is not readable as the other. Its fourth float, `padding`, is not a component (CySkalyr never
+compares or hashes it): it is not written, a delta ignores it, and reading leaves it as it is (0 in
+a value read as a new object, the padding of `Vec3A{}`). Store data as `Vec3` and keep `Vec3A` for solver storage, as CySkalyr
+advises; both are saved at the same size.
 
 The size is about twice the raw memory size (a `Mat4` is 64 bytes in memory and 140 in the file):
 each nested struct and each field carry their own header. Large arrays of points or matrices are
 better stored as separate arrays of scalars (bulk arrays) than as sequences of structs. Not covered
 on purpose: query results (`RayHit`, `SweepHit`, `RaySlabs`, ...), the `batch/` SoA types,
-`Frustum`, `DualQuat` and the `Half` types.
+`Frustum`, `DualQuat`, the `Half` types, and `Vec3Wide` / `Mat3Wide` (four lanes for computation, no stable name).
 
 **CyOrbe's transforms are other schemas.** `cyorbe.LocalTransform` and `cyorbe.WorldTransform`
 (version 2, defined by CyOrbe) number their fields 1 `translation`, 2 `rotation`, 3 `scale`;
@@ -260,4 +267,4 @@ commit of the sibling checkouts (`git archive`, not their working trees) into `b
 - Compiles cleanly with `/W4` (MSVC) and `-Wall -Wextra -Wpedantic` (GCC/Clang), C++20, zero external dependencies.
 - 7 automated test suites (`Contracts`, `ReflectionRegression`, `BinaryRegression`, `VersioningRegression` with frozen hex fixtures `v1/v2/v3 -> v4`, `JsonAndConvertRegression`, `BitStreamDeltaRegression`, `SecurityFuzzRegression`).
 - Verified under AddressSanitizer (`CYKIVE_SANITIZE_ADDRESS=ON`) and external `find_package(CyKive CONFIG REQUIRED)` consumer smoke build.
-- CySkalyr adapter (lots 0 and 1, 43 schemas): `cykive_cyskalyr_adapters` passes with MSVC (Release; Debug + ASan), Clang (Windows and Linux), GCC 13 (Release, ASan + UBSan), `CYKIVE_FORCE_PORTABLE_ENDIAN` (MSVC, GCC, Clang) and on a Meta Quest 3 (Android 14, arm64) with the same frozen bytes; `scripts/ci.py` steps `cyskalyr*`.
+- CySkalyr adapter (lots 0, 1 and 2, 44 schemas with CySkalyr 0.12; 43 with an earlier one): `cykive_cyskalyr_adapters` passes with MSVC (Release; Debug + ASan), Clang (Windows and Linux), GCC 13 (Release, ASan + UBSan), `CYKIVE_FORCE_PORTABLE_ENDIAN` (MSVC, GCC, Clang) and on a Meta Quest 3 (Android 14, arm64) with the same frozen bytes; `scripts/ci.py` steps `cyskalyr*`.
