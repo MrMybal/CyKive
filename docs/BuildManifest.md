@@ -70,7 +70,7 @@ None.
 
 | Library | Version | Revision validated | Needed |
 |---|---|---|---|
-| CySokl | 0.3 (through CySkalyr) | `2648905ac0d0e5c8a8139c1c43a048971232db11` (0.3.0) | only for the CySkalyr schema adapter |
+| CySokl | 0.3 (through CySkalyr) | `db9846efdb2c98a8ebfc3a66fae120ea63e78bb2` (0.3.0) | only for the CySkalyr schema adapter |
 | CySkalyr | 0.9 or later 0.x (`find_package(CySkalyr 0.9)`) | `b4f0ab17dd084d68ef076300d04953c19e4a944f` (0.11.0) | only for the CySkalyr schema adapter |
 | CyInsightLib | 0.1.0 | `fc67532b4e4d4a848820e537b594ccb003ef3895` | only when `CYKIVE_TRACE_ENABLED` is 1, as one shared runtime for the whole process |
 
